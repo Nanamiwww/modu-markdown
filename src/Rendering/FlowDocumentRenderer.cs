@@ -366,13 +366,16 @@ namespace CodexMarkdownReader.Rendering
                     Paragraph paragraph = child as Paragraph;
                     if (paragraph != null) paragraph.Margin = new Thickness(0, 0, 0, 4);
                 }
-                LinkTarget back = new LinkTarget();
-                back.Kind = LinkKind.Anchor;
-                back.Fragment = "fnref-" + footnote.Number.ToString(CultureInfo.InvariantCulture);
-                Hyperlink backLink = CreateHyperlink(back, "返回正文");
-                backLink.Inlines.Add(new Run(" ↩"));
-                last.Inlines.Add(backLink);
-                string anchor = "fn-" + footnote.Number.ToString(CultureInfo.InvariantCulture);
+                for (int i = 1; i <= footnote.ReferenceCount; i++)
+                {
+                    LinkTarget back = new LinkTarget();
+                    back.Kind = LinkKind.Anchor;
+                    back.Fragment = footnote.ReferenceAnchor(i);
+                    Hyperlink backLink = CreateHyperlink(back, "返回正文第 " + i.ToString(CultureInfo.InvariantCulture) + " 处引用");
+                    backLink.Inlines.Add(new Run(" " + footnote.ReturnLabel(i)));
+                    last.Inlines.Add(backLink);
+                }
+                string anchor = footnote.Anchor;
                 if (item.Blocks.FirstBlock != null && !result.Anchors.ContainsKey(anchor)) result.Anchors[anchor] = item.Blocks.FirstBlock;
                 list.ListItems.Add(item);
             }
@@ -452,6 +455,7 @@ namespace CodexMarkdownReader.Rendering
             Style copyStyle = FindStyle("CodeCopyButton");
             if (copyStyle != null) copy.Style = copyStyle;
             copy.Content = CopyButtonContent(false);
+            copy.CommandParameter = code ?? "";
             copy.ToolTip = "复制代码";
             copy.Focusable = true;
             AutomationProperties.SetName(copy, "复制代码");
@@ -494,7 +498,7 @@ namespace CodexMarkdownReader.Rendering
 
             copy.Click += delegate
             {
-                try { Clipboard.SetText(code ?? ""); }
+                try { Clipboard.SetText((string)copy.CommandParameter); }
                 catch { return; }
                 copy.Content = CopyButtonContent(true);
                 DispatcherTimer timer = new DispatcherTimer();
@@ -900,13 +904,13 @@ namespace CodexMarkdownReader.Rendering
         {
             LinkTarget target = new LinkTarget();
             target.Kind = LinkKind.Anchor;
-            target.Fragment = "fn-" + inline.FootnoteNumber.ToString(CultureInfo.InvariantCulture);
+            target.Fragment = inline.Footnote.Anchor;
             Hyperlink link = CreateHyperlink(target, "脚注 " + inline.FootnoteNumber.ToString(CultureInfo.InvariantCulture));
             link.ToolTip = "跳转到脚注 " + inline.FootnoteNumber.ToString(CultureInfo.InvariantCulture);
             link.BaselineAlignment = BaselineAlignment.Superscript;
             link.FontSize = Math.Round(options.FontSize * 0.72);
             link.Inlines.Add(new Run("[" + inline.FootnoteNumber.ToString(CultureInfo.InvariantCulture) + "]"));
-            string anchor = "fnref-" + inline.FootnoteNumber.ToString(CultureInfo.InvariantCulture);
+            string anchor = inline.Footnote.ReferenceAnchor(inline.FootnoteOccurrence);
             if (!result.Anchors.ContainsKey(anchor)) result.Anchors[anchor] = link;
             return link;
         }

@@ -66,7 +66,7 @@ namespace CodexMarkdownReader.Markdown
                             if (i + 1 < n && s[i + 1] == '(' && TryReadInlineMath(s, i, out math, out mathLength))
                             {
                                 Flush(nodes, plain);
-                                Inline node = new Inline(InlineKind.Math); node.Text = math; nodes.Add(node);
+                                nodes.Add(MakeMath(math));
                                 i += mathLength; continue;
                             }
                             if (i + 1 < n && s[i + 1] == '\n') { FlushHardBreak(nodes, plain); i += 2; continue; }
@@ -90,7 +90,7 @@ namespace CodexMarkdownReader.Markdown
                             if (TryReadInlineMath(s, i, out math, out mathLength))
                             {
                                 Flush(nodes, plain);
-                                Inline node = new Inline(InlineKind.Math); node.Text = math; nodes.Add(node);
+                                nodes.Add(MakeMath(math));
                                 i += mathLength; continue;
                             }
                             plain.Append(c); i++; continue;
@@ -129,6 +129,8 @@ namespace CodexMarkdownReader.Markdown
                                     Flush(nodes, plain);
                                     Inline node = new Inline(InlineKind.FootnoteRef);
                                     node.FootnoteNumber = definition.Number;
+                                    node.FootnoteOccurrence = ++definition.ReferenceCount;
+                                    node.Footnote = definition;
                                     node.FootnoteId = definition.Id;
                                     nodes.Add(node);
                                     i += footnote.Length; continue;
@@ -893,24 +895,73 @@ namespace CodexMarkdownReader.Markdown
 
         // ------------------------------------------------------------------ math
 
+        private Inline MakeMath(string math)
+        {
+            Inline node = new Inline(InlineKind.Math);
+            node.Text = math;
+            if (math.IndexOf('%') >= 0)
+                node.MathLabel = TexSource.ForSharing(math, document.MayDefineMathMacros) ?? "公式";
+            return node;
+        }
+
         private bool TryReadInlineMath(string value, int start, out string expression, out int consumed)
         {
             expression = null; consumed = 0;
             if (start < 0 || start >= value.Length) return false;
             if (value[start] == '\\' && start + 1 < value.Length && value[start + 1] == '(')
             {
-                int close = FindParenMathClose(value, start + 2);
+                int close = FindInlineMathClose(value, start + 2, false);
                 if (close < 0) return false;
                 string candidate = value.Substring(start + 2, close - start - 2).Trim();
                 if (candidate.Length == 0) return false;
                 expression = candidate; consumed = close + 2 - start; return true;
             }
             if (value[start] != '$' || (start > 0 && value[start - 1] == '$') || start + 1 >= value.Length || value[start + 1] == '$' || Char.IsWhiteSpace(value[start + 1])) return false;
-            int end = FindDollarClose(value, start + 1);
+            int end = FindInlineMathClose(value, start + 1, true);
             if (end < 0) return false;
             string content = value.Substring(start + 1, end - start - 1);
             if (IsObviousCurrency(content)) return false;
-            expression = content.Replace('\n', ' '); consumed = end - start + 1; return true;
+            expression = content; consumed = end - start + 1; return true;
+        }
+
+        private int FindInlineMathClose(string value, int from, bool dollar)
+        {
+            int close = dollar ? FindDollarClose(value, from) : FindParenMathClose(value, from);
+            if (close < 0) return -1;
+            int percent = NextIndexOf(value, '%', from);
+            if (percent < 0 || percent > close) return close;
+
+            // Only formulas with a percent before the first possible closer need the
+            // TeX-aware scan. Share the bounded work budget used by link destinations.
+            int p = from;
+            while (p < value.Length && scanBudget > 0)
+            {
+                int start = p;
+                char c = value[p++];
+                if (c == '%')
+                {
+                    int newline = value.IndexOf('\n', p);
+                    p = newline < 0 ? value.Length : newline;
+                }
+                else if (c == '\\' && p < value.Length)
+                {
+                    if (!dollar && value[p] == ')') return start;
+                    int name = p;
+                    while (p < value.Length && TexSource.IsLetter(value[p])) p++;
+                    if (p == name) p++;  // Escaped percent, backslash, or brace.
+                    else p = TexSource.SkipArguments(value, name, p, null);
+                }
+                else if (dollar && c == '$' && IsDollarCloser(value, from, start)) return start;
+                else if (c == '\n' && p < value.Length && value[p] == '\n') return -1;
+                scanBudget -= p - start;
+            }
+            return -1;
+        }
+
+        private static bool IsDollarCloser(string value, int from, int end)
+        {
+            return end > from && !Char.IsWhiteSpace(value[end - 1]) &&
+                (end + 1 >= value.Length || (value[end + 1] != '$' && !Char.IsDigit(value[end + 1])));
         }
 
         /// <summary>
@@ -927,8 +978,7 @@ namespace CodexMarkdownReader.Markdown
             {
                 if (value[end] == '\\' && end + 1 < value.Length) { end += 2; continue; }
                 if (value[end] == '\n' && end + 1 < value.Length && value[end + 1] == '\n') return memo.DollarClose.Remember(from, -1, end);
-                if (value[end] == '$' && end > from && !Char.IsWhiteSpace(value[end - 1]) &&
-                    (end + 1 >= value.Length || value[end + 1] != '$') && (end + 1 >= value.Length || !Char.IsDigit(value[end + 1])))
+                if (value[end] == '$' && IsDollarCloser(value, from, end))
                     return memo.DollarClose.Remember(from, end, end);
                 end++;
             }

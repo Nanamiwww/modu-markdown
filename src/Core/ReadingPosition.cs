@@ -1,0 +1,69 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.Text;
+
+namespace CodexMarkdownReader.Core
+{
+    // Fractions work across zoom levels, window sizes and the source/preview panes.
+    internal sealed class ReadingPosition
+    {
+        internal string Heading = "";
+        internal double SectionFraction;
+        internal double DocumentFraction;
+
+        private static string PositionFile(string path)
+        {
+            string full = Path.GetFullPath(path).ToUpperInvariant();
+            string key = TextFileCodec.Hash(Encoding.UTF8.GetBytes(full)).TrimEnd('=').Replace('/', '_').Replace('+', '-');
+            return Path.Combine(AppSettings.DataDirectory, "positions", key + ".pos");
+        }
+
+        internal static ReadingPosition Load(string path)
+        {
+            try
+            {
+                string[] fields = File.ReadAllLines(PositionFile(path), Encoding.UTF8);
+                ReadingPosition value = new ReadingPosition();
+                if (fields.Length != 3 || !TryFraction(fields[1], out value.SectionFraction) ||
+                    !TryFraction(fields[2], out value.DocumentFraction)) return null;
+                value.Heading = fields[0];
+                return value;
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+        }
+
+        private static bool TryFraction(string text, out double fraction)
+        {
+            return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out fraction) && fraction >= 0 && fraction <= 1;
+        }
+
+        internal void Save(string path)
+        {
+            string temporary = null;
+            try
+            {
+                string file = PositionFile(path);
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                temporary = Path.Combine(Path.GetDirectoryName(file), Guid.NewGuid().ToString("N") + ".tmp");
+                File.WriteAllLines(temporary, new string[] { Heading, SectionFraction.ToString("R", CultureInfo.InvariantCulture),
+                    DocumentFraction.ToString("R", CultureInfo.InvariantCulture) }, new UTF8Encoding(false));
+                if (!File.Exists(file))
+                {
+                    try { File.Move(temporary, file); return; }
+                    catch (IOException) { if (!File.Exists(file)) throw; }
+                }
+                TextFileCodec.ReplaceFromSameDirectory(temporary, file);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            finally
+            {
+                try { if (temporary != null) File.Delete(temporary); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+    }
+}

@@ -7,6 +7,6 @@ if errorlevel 1 (
   echo Build FAILED. See dist\build-log.txt
 ) else (
   echo.
-  echo Build OK: dist\CodexMarkdownReader.exe
+  echo Build OK: dist\ModuMarkdown.exe
 )
 if not "%1"=="--no-pause" pause

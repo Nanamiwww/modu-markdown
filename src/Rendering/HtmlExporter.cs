@@ -10,6 +10,7 @@ namespace CodexMarkdownReader.Rendering
     public sealed class MathImage
     {
         public string DataUri;
+        internal string VisibleText;
         public double Width;    // CSS pixels
         public double Height;
         /// <summary>Distance from the formula's baseline to the bottom of the image (aligns inline formulas with the text).</summary>
@@ -28,7 +29,15 @@ namespace CodexMarkdownReader.Rendering
         private readonly string baseDirectory;
         private readonly Func<string, bool, MathImage> mathImage;
         private StringBuilder html;
+        private bool documentMayDefineMacros;
         private int embeddedImages, remoteImages, missingImages;
+        private string exportDirectory;
+        private readonly SortedSet<string> attachments = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> attachmentPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> portableNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private string portableDirectory;
+        public int AttachmentCount { get { return attachments.Count; } }
+        public IEnumerable<string> Attachments { get { return attachments; } }
 
         /// <summary>Local images written into the file as data URIs.</summary>
         public int EmbeddedImageCount { get { return embeddedImages; } }
@@ -46,7 +55,18 @@ namespace CodexMarkdownReader.Rendering
 
         public string Export(MarkdownDocument document, string title)
         {
+            return Export(document, title, baseDirectory);
+        }
+
+        public string Export(MarkdownDocument document, string title, string outputDirectory)
+        {
             html = new StringBuilder();
+            documentMayDefineMacros = document.MayDefineMathMacros;
+            exportDirectory = outputDirectory;
+            attachments.Clear();
+            attachmentPaths.Clear();
+            portableNames.Clear();
+            portableDirectory = null;
             embeddedImages = 0; remoteImages = 0; missingImages = 0;
             html.Append("<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n");
             html.Append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
@@ -61,10 +81,15 @@ namespace CodexMarkdownReader.Rendering
                     html.Append("<section class=\"footnotes\">\n<hr>\n<ol>\n");
                     foreach (FootnoteDefinition footnote in document.UsedFootnotes)
                     {
-                        string number = footnote.Number.ToString(CultureInfo.InvariantCulture);
-                        html.Append("<li id=\"fn-").Append(number).Append("\">\n");
+                        html.Append("<li id=\"").Append(footnote.Anchor).Append("\">\n");
                         WriteBlocks(footnote.Blocks, 1);
-                        html.Append("<a href=\"#fnref-").Append(number).Append("\" class=\"footnote-back\" aria-label=\"返回正文\">↩</a>\n</li>\n");
+                        for (int i = 1; i <= footnote.ReferenceCount; i++)
+                        {
+                            html.Append(" <a href=\"#").Append(footnote.ReferenceAnchor(i))
+                                .Append("\" class=\"footnote-back\" aria-label=\"返回正文第 ").Append(i).Append(" 处引用\">")
+                                .Append(footnote.ReturnLabel(i)).Append("</a>");
+                        }
+                        html.Append("\n</li>\n");
                     }
                     html.Append("</ol>\n</section>\n");
                 }
@@ -228,7 +253,8 @@ namespace CodexMarkdownReader.Rendering
                 case InlineKind.FootnoteRef:
                     {
                         string number = inline.FootnoteNumber.ToString(CultureInfo.InvariantCulture);
-                        html.Append("<sup class=\"footnote-ref\"><a id=\"fnref-").Append(number).Append("\" href=\"#fn-").Append(number).Append("\">[").Append(number).Append("]</a></sup>");
+                        html.Append("<sup class=\"footnote-ref\"><a id=\"").Append(inline.Footnote.ReferenceAnchor(inline.FootnoteOccurrence))
+                            .Append("\" href=\"#").Append(inline.Footnote.Anchor).Append("\">[").Append(number).Append("]</a></sup>");
                         break;
                     }
                 case InlineKind.Link:
@@ -259,9 +285,76 @@ namespace CodexMarkdownReader.Rendering
                 case LinkKind.MarkdownFile:
                 case LinkKind.LocalFile:
                 case LinkKind.LocalDirectory:
-                    return target.Uri == null ? null : target.Uri.AbsoluteUri + (String.IsNullOrEmpty(target.Fragment) ? "" : "#" + Uri.EscapeDataString(target.Fragment));
+                    string relative;
+                    string source = target.Path.TrimEnd('\\', '/');
+                    if (!attachmentPaths.TryGetValue(source, out relative))
+                    {
+                        string authored = AuthoredPathSuffix(raw);
+                        relative = DirectAttachmentPath(source, authored) ?? PortableAttachmentPath(target, authored);
+                        if (target.Kind == LinkKind.LocalDirectory) relative += "/";
+                        attachmentPaths.Add(source, relative);
+                        attachments.Add(relative + "    ←    " + target.Path);
+                    }
+                    string href = String.Join("/", Array.ConvertAll(relative.Split('/'), Uri.EscapeDataString));
+                    return href + (String.IsNullOrEmpty(target.Fragment) ? "" : "#" + Uri.EscapeDataString(target.Fragment));
             }
             return null;
+        }
+
+        // Keep only the relative suffix explicitly present in this link. In particular "." and
+        // ".." reveal nothing about the actual names of the author's working and parent directories.
+        private static string AuthoredPathSuffix(string raw)
+        {
+            string path = raw.Trim().Trim('<', '>');
+            int suffix = path.IndexOfAny(new char[] { '#', '?' });
+            if (suffix >= 0) path = path.Substring(0, suffix);
+            path = Uri.UnescapeDataString(path).Replace('\\', '/');
+            bool rooted = path.StartsWith("/", StringComparison.Ordinal) || path.IndexOf(':') >= 0;
+            List<string> parts = new List<string>();
+            foreach (string part in path.Split('/'))
+            {
+                if (part.Length == 0 || part == ".") continue;
+                if (part == "..") { if (parts.Count > 0) parts.RemoveAt(parts.Count - 1); }
+                else parts.Add(part);
+            }
+            if (parts.Count == 0) return "";
+            return rooted ? parts[parts.Count - 1] : String.Join("/", parts.ToArray());
+        }
+
+        private string DirectAttachmentPath(string source, string authored)
+        {
+            if (LinkPolicy.IsDevicePath(exportDirectory) || authored.Length == 0) return null;
+            string folder = Path.GetFullPath(exportDirectory).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+            if (!source.StartsWith(folder, StringComparison.OrdinalIgnoreCase)) return null;
+            string relative = source.Substring(folder.Length).Replace('\\', '/');
+            return ("/" + authored).EndsWith("/" + relative, StringComparison.OrdinalIgnoreCase) ? relative : null;
+        }
+
+        private string PortableAttachmentPath(LinkTarget target, string authored)
+        {
+            if (portableDirectory == null)
+            {
+                // Reserve an unused directory in the export tree, avoiding collisions with existing
+                // files or directories and with any direct attachment that already lives there.
+                portableDirectory = "attachments";
+                for (int suffix = 2; !LinkPolicy.IsDevicePath(exportDirectory); suffix++)
+                {
+                    string path = Path.Combine(exportDirectory, portableDirectory);
+                    if (!Directory.Exists(path) && !File.Exists(path)) break;
+                    portableDirectory = "attachments-" + suffix.ToString(CultureInfo.InvariantCulture);
+                }
+            }
+            bool folder = target.Kind == LinkKind.LocalDirectory;
+            string name = Path.GetFileName(target.Path.TrimEnd('\\', '/'));
+            if (String.IsNullOrEmpty(name) || !("/" + authored).EndsWith("/" + name, StringComparison.OrdinalIgnoreCase))
+                name = folder ? "folder" : "file";
+            string extension = folder ? "" : Path.GetExtension(name);
+            string stem = name.Substring(0, name.Length - extension.Length);
+            string candidate = name;
+            int index = 2;
+            while (!portableNames.Add(candidate))
+                candidate = stem + "-" + (index++).ToString(CultureInfo.InvariantCulture) + extension;
+            return portableDirectory + "/" + candidate;
         }
 
         private void WriteImage(Inline inline)
@@ -276,45 +369,18 @@ namespace CodexMarkdownReader.Rendering
                     .Append("\">").Append(alt.Length > 0 ? alt : "图片").Append("</a>]</span>");
                 return;
             }
-            string source = target.Kind == LinkKind.LocalFile ? EmbedFile(target.Path) : null;
+            string source = target.Kind == LinkKind.LocalFile ? ExportImage.Read(target.Path) : null;
             if (source == null)
             {
                 missingImages++;
-                html.Append("<span class=\"missing-image\">[图片：").Append(alt).Append("]</span>");
+                html.Append("<span class=\"missing-image\">[图片未内嵌：").Append(alt)
+                    .Append(target.Kind == LinkKind.LocalFile ? "（无法在清除附带信息后导出）" : "（文件不可用）").Append("]</span>");
                 return;
             }
             embeddedImages++;
             html.Append("<img src=\"").Append(TextUtil.HtmlEncode(source)).Append("\" alt=\"").Append(alt).Append('"');
             if (!String.IsNullOrEmpty(inline.Title)) html.Append(" title=\"").Append(TextUtil.HtmlEncode(inline.Title)).Append('"');
             html.Append(" loading=\"lazy\">");
-        }
-
-        private static string EmbedFile(string path)
-        {
-            if (String.IsNullOrEmpty(path) || LinkPolicy.IsDevicePath(path)) return null;
-            try
-            {
-                FileInfo info = new FileInfo(path);
-                if (!info.Exists || info.Length > ImageCache.MaxFileBytes) return null;
-                string mime;
-                switch (info.Extension.ToLowerInvariant())
-                {
-                    case ".png": mime = "image/png"; break;
-                    case ".jpg":
-                    case ".jpeg": mime = "image/jpeg"; break;
-                    case ".gif": mime = "image/gif"; break;
-                    case ".bmp": mime = "image/bmp"; break;
-                    case ".webp": mime = "image/webp"; break;
-                    case ".svg": mime = "image/svg+xml"; break;
-                    case ".ico": mime = "image/x-icon"; break;
-                    case ".tif":
-                    case ".tiff": mime = "image/tiff"; break;
-                    case ".avif": mime = "image/avif"; break;
-                    default: return null;
-                }
-                return "data:" + mime + ";base64," + Convert.ToBase64String(File.ReadAllBytes(info.FullName));
-            }
-            catch { return null; }
         }
 
         private MathImage RenderMath(string source, bool block)
@@ -341,9 +407,15 @@ namespace CodexMarkdownReader.Rendering
 
         private void WriteMathImage(string source, bool block, MathImage image)
         {
-            string alt = TextUtil.HtmlEncode(source ?? "");
+            string shared = image != null && image.VisibleText != null ? image.VisibleText : TexSource.ForSharing(source, documentMayDefineMacros);
+            string alt = TextUtil.HtmlEncode(shared ?? "公式");
             if (image == null || String.IsNullOrEmpty(image.DataUri))
             {
+                if (shared == null)
+                {
+                    html.Append("<span class=\"math-source\">公式无法排版，已省略可能含注释的源码。</span>");
+                    return;
+                }
                 html.Append(block ? "<code class=\"math-source\">$$ " : "<code class=\"math-source\">$").Append(alt).Append(block ? " $$</code>" : "$</code>");
                 return;
             }

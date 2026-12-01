@@ -40,13 +40,13 @@ namespace CodexMarkdownReader.UI
 
         // ------------------------------------------------------------------ startup
 
-        private void LoadInitialDocument(string startupFile, DraftInfo draft)
+        private void LoadInitialDocument(string startupFile, DraftInfo draft, string startupFragment)
         {
             if (draft != null) { RestoreDraft(draft); return; }
             if (!String.IsNullOrEmpty(startupFile))
             {
                 loadedExplicitFile = true;
-                if (LoadFile(startupFile, 0, null, null)) return;
+                if (LoadFile(startupFile, 0, startupFragment, null)) return;
             }
             if (isPrimaryWindow && settings.OpenLastFileOnStartup && !String.IsNullOrEmpty(settings.LastFile) && File.Exists(settings.LastFile))
             {
@@ -87,6 +87,13 @@ namespace CodexMarkdownReader.UI
 
         private void ResetDocument(string text, string path, TextFormat textFormat, string onDiskText, byte[] diskBytes)
         {
+            if (!String.Equals(currentPath, path, StringComparison.OrdinalIgnoreCase)) SaveReadingPosition();
+            documentGeneration++;
+            locationPending = false;
+            readingPositionMoved = false;
+            restoredSourceOffset = restoredPreviewOffset = double.NaN;
+            lastReadingPaneWasSource = viewMode == ViewMode.Source;
+            StopDraftTimers();
             suppressChanges = true;
             try
             {
@@ -153,8 +160,7 @@ namespace CodexMarkdownReader.UI
             }
             ResetDocument(decoded.Text, full, decoded.Format, decoded.Text, bytes);
             draftSession.Delete();
-            settings.LastFile = full;
-            settings.LastDirectory = Path.GetDirectoryName(full);
+            settings.SetLastDocument(full);
             settings.AddRecent(full);
             settings.Save();
             ReaderApp.NotifyRecentChanged();
@@ -171,6 +177,7 @@ namespace CodexMarkdownReader.UI
 
             if (!String.IsNullOrEmpty(fragment)) ScrollToAnchorWhenReady(fragment);
             else if (previewOffset.HasValue) RestorePreviewOffsetWhenReady(previewOffset.Value);
+            else RestoreReadingPositionWhenReady(ReadingPosition.Load(full));
             return true;
         }
 
@@ -197,6 +204,7 @@ namespace CodexMarkdownReader.UI
             UpdateDirtyState();
             ScheduleRender();
             draftTimer.Stop(); draftTimer.Start();
+            if (!draftDeadlineTimer.IsEnabled) draftDeadlineTimer.Start();
             metricsTimer.Stop(); metricsTimer.Start();
             if (findBar.Visibility == Visibility.Visible) InvalidateFindResults();
         }
@@ -231,20 +239,26 @@ namespace CodexMarkdownReader.UI
 
         private bool SaveDocument(bool saveAs)
         {
-            string target = currentPath;
-            if (saveAs || String.IsNullOrEmpty(target))
-            {
-                SaveFileDialog dialog = new SaveFileDialog();
-                dialog.Title = saveAs ? "另存为" : "保存 Markdown";
-                dialog.Filter = "Markdown 文件 (*.md)|*.md|Markdown 文件 (*.markdown)|*.markdown|文本文件 (*.txt)|*.txt|所有文件 (*.*)|*.*";
-                dialog.DefaultExt = ".md";
-                dialog.AddExtension = true;
-                dialog.FileName = String.IsNullOrEmpty(currentPath) ? SuggestFileName() : Path.GetFileName(currentPath);
-                string folder = !String.IsNullOrEmpty(currentPath) ? Path.GetDirectoryName(currentPath) : settings.LastDirectory;
-                if (!String.IsNullOrEmpty(folder) && Directory.Exists(folder)) dialog.InitialDirectory = folder;
-                if (dialog.ShowDialog(this) != true) return false;
-                target = dialog.FileName;
-            }
+            string target = saveAs || String.IsNullOrEmpty(currentPath) ? ChooseSavePath(saveAs) : currentPath;
+            if (String.IsNullOrEmpty(target)) return false;
+            return SaveToSelectedPath(target, delegate { return ChooseSavePath(true); });
+        }
+
+        private string ChooseSavePath(bool saveAs)
+        {
+            SaveFileDialog dialog = new SaveFileDialog();
+            dialog.Title = saveAs ? "另存为" : "保存 Markdown";
+            dialog.Filter = "Markdown 文件 (*.md)|*.md|Markdown 文件 (*.markdown)|*.markdown|文本文件 (*.txt)|*.txt|所有文件 (*.*)|*.*";
+            dialog.DefaultExt = ".md";
+            dialog.AddExtension = true;
+            dialog.FileName = String.IsNullOrEmpty(currentPath) ? SuggestFileName() : Path.GetFileName(currentPath);
+            string folder = !String.IsNullOrEmpty(currentPath) ? Path.GetDirectoryName(currentPath) : settings.LastDirectory;
+            if (!String.IsNullOrEmpty(folder) && Directory.Exists(folder)) dialog.InitialDirectory = folder;
+            return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+        }
+
+        internal bool SaveToSelectedPath(string target, Func<string> chooseAlternative)
+        {
             // Prepare the bytes first: the question about switching to UTF-8 must not sit between
             // the check for changes made by other programs and the actual write.
             byte[] bytes;
@@ -262,17 +276,19 @@ namespace CodexMarkdownReader.UI
                 switchToUtf8 = true;
             }
 
-            if (!saveAs && !String.IsNullOrEmpty(currentPath))
-            {
-                int verdict = ConfirmOverwrite(target);
-                if (verdict == 1) return SaveDocument(true);
-                if (verdict != 0) return false;
-            }
-
             string full;
             try
             {
-                full = Path.GetFullPath(target);
+                while (true)
+                {
+                    full = Path.GetFullPath(target);
+                    if (!String.Equals(full, currentPath, StringComparison.OrdinalIgnoreCase)) break;
+                    int verdict = ConfirmOverwrite(full);
+                    if (verdict == 0) break;
+                    if (verdict != 1) return false;
+                    target = chooseAlternative();
+                    if (String.IsNullOrEmpty(target)) return false;
+                }
                 TextFileCodec.WriteAtomic(full, bytes);
                 if (switchToUtf8) { format.CodePage = 65001; format.Bom = false; }
             }
@@ -287,6 +303,7 @@ namespace CodexMarkdownReader.UI
             diskHash = TextFileCodec.Hash(bytes);
             string previousDirectory = String.IsNullOrEmpty(currentPath) ? null : Path.GetDirectoryName(currentPath);
             bool pathChanged = !String.Equals(full, currentPath, StringComparison.OrdinalIgnoreCase);
+            if (pathChanged) SaveReadingPosition();
             currentPath = full;
             savedText = source.Text;
             // The file is now stored in this encoding. Detect it again next time when that is reliable;
@@ -298,11 +315,11 @@ namespace CodexMarkdownReader.UI
             format.LossyDecode = false;
             savedFormat = format.Clone();
             fileMissing = false;
-            settings.LastFile = full;
-            settings.LastDirectory = Path.GetDirectoryName(full);
+            settings.SetLastDocument(full);
             settings.AddRecent(full);
             settings.Save();
             ReaderApp.NotifyRecentChanged();
+            StopDraftTimers();
             draftSession.Delete();
             ReleaseRecoveredDraft(true);
             HideInfoBar();
@@ -448,8 +465,15 @@ namespace CodexMarkdownReader.UI
             return draftSession.Save(currentPath, source.Text, format, String.IsNullOrEmpty(currentPath) ? null : diskHash);
         }
 
+        private void StopDraftTimers()
+        {
+            draftTimer.Stop();
+            draftDeadlineTimer.Stop();
+        }
+
         private void SaveDraftIfDirty()
         {
+            StopDraftTimers();
             if (IsDirty && !discardedOnClose)
             {
                 if (WriteDraft()) ReleaseRecoveredDraft(true);
@@ -751,6 +775,7 @@ namespace CodexMarkdownReader.UI
             {
                 fileMissing = false;
                 HideInfoBar();
+                if (!IsDirty && hash == diskHash) draftSession.Delete();
             }
             if (hash == diskHash) { UpdateDirtyState(); return; }
             // Unknown base version (a draft left by an older version): whether the file changed cannot be told, so
@@ -765,6 +790,7 @@ namespace CodexMarkdownReader.UI
                 double sourceOffset = sourceScroll != null ? sourceScroll.VerticalOffset : 0;
                 string previousEncoding = format.EncodingLabel;
                 ResetDocument(decoded.Text, currentPath, decoded.Format, decoded.Text, bytes);
+                draftSession.Delete();
                 source.CaretIndex = Math.Min(caret, source.Text.Length);
                 RestorePreviewOffsetWhenReady(offset);
                 if (sourceScroll != null) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate { sourceScroll.ScrollToVerticalOffset(sourceOffset); }));
@@ -966,17 +992,20 @@ namespace CodexMarkdownReader.UI
         {
             if (allowClose) return;
             if (!ConfirmDiscardOrSave()) { e.Cancel = true; discardedOnClose = false; return; }
+            SaveReadingPosition();
             allowClose = true;
         }
 
         internal void PrepareForSessionEnd()
         {
+            SaveReadingPosition();
             EmergencySaveDraft();
             allowClose = true;
         }
 
         private void WindowClosed(object sender, EventArgs e)
         {
+            documentGeneration++;
             if (!constructed) { ReleaseRecoveredDraft(false); if (draftSession != null) draftSession.Dispose(); return; }
             CaptureSplitRatio();
             Rect bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, ActualWidth, ActualHeight) : RestoreBounds;
@@ -988,10 +1017,11 @@ namespace CodexMarkdownReader.UI
                 settings.Top = bounds.Top;
             }
             settings.Maximized = WindowState == WindowState.Maximized;
-            if (!String.IsNullOrEmpty(currentPath)) settings.LastFile = currentPath;
+            if (!String.IsNullOrEmpty(currentPath) && !String.Equals(currentPath, settings.LastFile, StringComparison.OrdinalIgnoreCase))
+                settings.SetLastDocument(currentPath);
             settings.Save();
             if (watcher != null) { watcher.EnableRaisingEvents = false; watcher.Dispose(); watcher = null; }
-            renderTimer.Stop(); draftTimer.Stop(); metricsTimer.Stop(); scrollSpyTimer.Stop(); statusTimer.Stop();
+            renderTimer.Stop(); StopDraftTimers(); metricsTimer.Stop(); scrollSpyTimer.Stop(); statusTimer.Stop();
             if (externalCheckTimer != null) externalCheckTimer.Stop();
             if (IsDirty && !discardedOnClose)
             {

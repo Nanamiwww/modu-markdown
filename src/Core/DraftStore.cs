@@ -98,10 +98,7 @@ namespace CodexMarkdownReader.Core
                 string temporary = DraftPath + ".tmp";
                 File.WriteAllText(temporary, builder.ToString(), new UTF8Encoding(false));
                 if (File.Exists(DraftPath))
-                {
-                    try { File.Replace(temporary, DraftPath, null, true); }
-                    catch { File.Copy(temporary, DraftPath, true); File.Delete(temporary); }
-                }
+                    TextFileCodec.ReplaceFromSameDirectory(temporary, DraftPath);
                 else File.Move(temporary, DraftPath);
                 return true;
             }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 using CodexMarkdownReader.UI;
 
 namespace CodexMarkdownReader.Core
@@ -33,7 +34,16 @@ namespace CodexMarkdownReader.Core
         public int ReadingWidth = 860;
         public string LastFile = "";
         public string LastDirectory = "";
-        public List<string> RecentFiles = new List<string>();
+        private List<string> recentFiles = new List<string>();
+        public IList<string> RecentFiles { get { return recentFiles.AsReadOnly(); } }
+        private readonly List<Action<List<string>>> recentEdits = new List<Action<List<string>>>();
+        private HashSet<string> originalPreferences;
+        private bool lastDocumentSelected;
+
+        public AppSettings()
+        {
+            originalPreferences = new HashSet<string>(PreferenceLines(), StringComparer.Ordinal);
+        }
 
         // The in-process regression harness redirects settings without touching a user's profile.
         internal static string TestDataDirectory = null;
@@ -42,13 +52,28 @@ namespace CodexMarkdownReader.Core
 
         public static AppSettings Load()
         {
+            try { return ReadCurrent(); }
+            catch { return new AppSettings(); }
+        }
+
+        private static AppSettings ReadCurrent()
+        {
             AppSettings value = new AppSettings();
             try
             {
-                if (File.Exists(SettingsPath)) value.Apply(File.ReadAllLines(SettingsPath, Encoding.UTF8));
+                using (FileStream file = new FileStream(SettingsPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (StreamReader reader = new StreamReader(file, Encoding.UTF8))
+                {
+                    List<string> lines = new List<string>();
+                    string line;
+                    while ((line = reader.ReadLine()) != null) lines.Add(line);
+                    value.Apply(lines.ToArray());
+                }
             }
-            catch { }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
             value.Normalize();
+            value.originalPreferences = new HashSet<string>(value.PreferenceLines(), StringComparer.Ordinal);
             return value;
         }
 
@@ -85,7 +110,7 @@ namespace CodexMarkdownReader.Core
                     case "ReadingWidth": if (Int32.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out integer)) ReadingWidth = integer; break;
                     case "LastFile": LastFile = Decode(raw); break;
                     case "LastDirectory": LastDirectory = Decode(raw); break;
-                    case "Recent": { string path = Decode(raw); if (path.Length > 0) RecentFiles.Add(path); break; }
+                    case "Recent": { string path = Decode(raw); if (path.Length > 0) recentFiles.Add(path); break; }
                 }
             }
             // v1.11 and earlier stored "HideSource"; map it onto the new view modes.
@@ -115,20 +140,83 @@ namespace CodexMarkdownReader.Core
                 if (!exists) unique.Add(path);
                 if (unique.Count >= MaxRecentFiles) break;
             }
-            RecentFiles = unique;
+            recentFiles = unique;
+        }
+
+        internal void SetLastDocument(string path)
+        {
+            LastFile = path;
+            LastDirectory = Path.GetDirectoryName(path);
+            // Reopening the same path is a new action, even when another process chose a file in between.
+            lastDocumentSelected = true;
         }
 
         public void AddRecent(string path)
         {
             if (String.IsNullOrWhiteSpace(path)) return;
-            RecentFiles.RemoveAll(delegate(string item) { return String.Equals(item, path, StringComparison.OrdinalIgnoreCase); });
-            RecentFiles.Insert(0, path);
-            if (RecentFiles.Count > MaxRecentFiles) RecentFiles.RemoveRange(MaxRecentFiles, RecentFiles.Count - MaxRecentFiles);
+            EditRecents(delegate(List<string> files)
+            {
+                files.RemoveAll(delegate(string item) { return String.Equals(item, path, StringComparison.OrdinalIgnoreCase); });
+                files.Insert(0, path);
+                if (files.Count > MaxRecentFiles) files.RemoveRange(MaxRecentFiles, files.Count - MaxRecentFiles);
+            });
         }
 
         public void RemoveRecent(string path)
         {
-            RecentFiles.RemoveAll(delegate(string item) { return String.Equals(item, path, StringComparison.OrdinalIgnoreCase); });
+            EditRecents(delegate(List<string> files) { files.RemoveAll(delegate(string item) { return String.Equals(item, path, StringComparison.OrdinalIgnoreCase); }); });
+        }
+
+        public void ClearRecent()
+        {
+            recentEdits.Clear();
+            EditRecents(delegate(List<string> files) { files.Clear(); });
+        }
+
+        private void EditRecents(Action<List<string>> edit)
+        {
+            edit(recentFiles);
+            recentEdits.Add(edit);
+        }
+
+        private List<string> PreferenceLines()
+        {
+            List<string> lines = new List<string>();
+            lines.Add("Theme=" + Theme.ToString());
+            lines.Add("View=" + View.ToString());
+            lines.Add("HideSource=" + (View == ViewMode.Preview).ToString());
+            lines.Add("SyncScroll=" + SyncScroll.ToString());
+            lines.Add("SidebarVisible=" + SidebarVisible.ToString());
+            lines.Add("Sidebar=" + Sidebar.ToString());
+            lines.Add("SidebarWidth=" + SidebarWidth.ToString(CultureInfo.InvariantCulture));
+            lines.Add("Width=" + Width.ToString(CultureInfo.InvariantCulture));
+            lines.Add("Height=" + Height.ToString(CultureInfo.InvariantCulture));
+            lines.Add("Left=" + Left.ToString(CultureInfo.InvariantCulture));
+            lines.Add("Top=" + Top.ToString(CultureInfo.InvariantCulture));
+            lines.Add("SplitRatio=" + SplitRatio.ToString(CultureInfo.InvariantCulture));
+            lines.Add("Maximized=" + Maximized.ToString());
+            lines.Add("SuppressDefaultAppReminder=" + SuppressDefaultAppReminder.ToString());
+            lines.Add("OpenLastFileOnStartup=" + OpenLastFileOnStartup.ToString());
+            lines.Add("Zoom=" + Zoom.ToString(CultureInfo.InvariantCulture));
+            lines.Add("ReadingWidth=" + ReadingWidth.ToString(CultureInfo.InvariantCulture));
+            lines.Add("LastFile=" + Encode(LastFile));
+            lines.Add("LastDirectory=" + Encode(LastDirectory));
+            return lines;
+        }
+
+        private static FileStream AcquireWriteLock()
+        {
+            string path = Path.Combine(DataDirectory, "settings.lock");
+            for (int attempt = 0; ; attempt++)
+            {
+                try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+                catch (IOException ex)
+                {
+                    int error = ex.HResult & 0xffff;
+                    if ((error != 32 && error != 33) || attempt >= 80) throw;
+                    Thread.Sleep(25);
+                }
+            }
         }
 
         public void Save()
@@ -136,35 +224,31 @@ namespace CodexMarkdownReader.Core
             try
             {
                 Directory.CreateDirectory(DataDirectory);
-                List<string> lines = new List<string>();
-                lines.Add("Theme=" + Theme.ToString());
-                lines.Add("View=" + View.ToString());
-                lines.Add("HideSource=" + (View == ViewMode.Preview).ToString());
-                lines.Add("SyncScroll=" + SyncScroll.ToString());
-                lines.Add("SidebarVisible=" + SidebarVisible.ToString());
-                lines.Add("Sidebar=" + Sidebar.ToString());
-                lines.Add("SidebarWidth=" + SidebarWidth.ToString(CultureInfo.InvariantCulture));
-                lines.Add("Width=" + Width.ToString(CultureInfo.InvariantCulture));
-                lines.Add("Height=" + Height.ToString(CultureInfo.InvariantCulture));
-                lines.Add("Left=" + Left.ToString(CultureInfo.InvariantCulture));
-                lines.Add("Top=" + Top.ToString(CultureInfo.InvariantCulture));
-                lines.Add("SplitRatio=" + SplitRatio.ToString(CultureInfo.InvariantCulture));
-                lines.Add("Maximized=" + Maximized.ToString());
-                lines.Add("SuppressDefaultAppReminder=" + SuppressDefaultAppReminder.ToString());
-                lines.Add("OpenLastFileOnStartup=" + OpenLastFileOnStartup.ToString());
-                lines.Add("Zoom=" + Zoom.ToString(CultureInfo.InvariantCulture));
-                lines.Add("ReadingWidth=" + ReadingWidth.ToString(CultureInfo.InvariantCulture));
-                lines.Add("LastFile=" + Encode(LastFile));
-                lines.Add("LastDirectory=" + Encode(LastDirectory));
-                foreach (string path in RecentFiles) lines.Add("Recent=" + Encode(path));
-                string temporary = SettingsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                File.WriteAllLines(temporary, lines.ToArray(), new UTF8Encoding(false));
-                if (File.Exists(SettingsPath))
+                using (AcquireWriteLock())
                 {
-                    try { File.Replace(temporary, SettingsPath, null); }
-                    catch { File.Copy(temporary, SettingsPath, true); File.Delete(temporary); }
+                    AppSettings latest = ReadCurrent();
+                    List<string> local = PreferenceLines();
+                    List<string> changed = local.FindAll(delegate(string line) { return !originalPreferences.Contains(line); });
+                    if (changed.Count > 0 || lastDocumentSelected || recentEdits.Count > 0 || !File.Exists(SettingsPath))
+                    {
+                        latest.Apply(changed.ToArray());
+                        if (lastDocumentSelected)
+                        {
+                            latest.LastFile = LastFile;
+                            latest.LastDirectory = LastDirectory;
+                        }
+                        foreach (Action<List<string>> edit in recentEdits) edit(latest.recentFiles);
+                        List<string> lines = latest.PreferenceLines();
+                        foreach (string path in latest.recentFiles) lines.Add("Recent=" + Encode(path));
+                        string data = String.Join(Environment.NewLine, lines.ToArray()) + Environment.NewLine;
+                        TextFileCodec.WriteAtomic(SettingsPath, new UTF8Encoding(false).GetBytes(data), false);
+                    }
+                    // Each window continues to use its own UI preferences until it explicitly changes them.
+                    originalPreferences = new HashSet<string>(local, StringComparer.Ordinal);
+                    recentFiles = latest.recentFiles;
+                    recentEdits.Clear();
+                    lastDocumentSelected = false;
                 }
-                else File.Move(temporary, SettingsPath);
             }
             catch { }
         }

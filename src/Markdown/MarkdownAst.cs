@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 
 namespace CodexMarkdownReader.Markdown
@@ -90,9 +91,12 @@ namespace CodexMarkdownReader.Markdown
     {
         public InlineKind Kind;
         public string Text;             // text, code, math source, image alt
+        internal string MathLabel;
         public string Href;             // link / image destination (raw, unresolved)
         public string Title;
         public int FootnoteNumber;      // footnote reference display number
+        public int FootnoteOccurrence;
+        internal FootnoteDefinition Footnote;
         public string FootnoteId;
         public List<Inline> Children;
 
@@ -136,8 +140,10 @@ namespace CodexMarkdownReader.Markdown
                 {
                     case InlineKind.Text:
                     case InlineKind.Code:
-                    case InlineKind.Math:
                         builder.Append(inline.Text);
+                        break;
+                    case InlineKind.Math:
+                        builder.Append(inline.MathLabel ?? inline.Text);
                         break;
                     case InlineKind.Image:
                         builder.Append(inline.Text);
@@ -161,7 +167,30 @@ namespace CodexMarkdownReader.Markdown
         public string Id;
         public string Label;
         public int Number;
+        public int ReferenceCount;
+        private string anchorPrefix = "";
         public List<Block> Blocks = new List<Block>();
+
+        internal string Anchor { get { return anchorPrefix + "fn-" + Number.ToString(CultureInfo.InvariantCulture); } }
+
+        internal string ReferenceAnchor(int occurrence)
+        {
+            string anchor = anchorPrefix + "fnref-" + Number.ToString(CultureInfo.InvariantCulture);
+            return occurrence > 1 ? anchor + "-" + occurrence.ToString(CultureInfo.InvariantCulture) : anchor;
+        }
+
+        internal void AvoidHeadingCollisions(HashSet<string> headingIds)
+        {
+            if (headingIds.Contains(Anchor)) anchorPrefix = "footnote:";
+            for (int i = 1; i <= ReferenceCount && anchorPrefix.Length == 0; i++)
+                if (headingIds.Contains(ReferenceAnchor(i))) anchorPrefix = "footnote:";
+            // The colon cannot occur in a heading slug. Number and occurrence distinguish notes.
+        }
+
+        internal string ReturnLabel(int occurrence)
+        {
+            return ReferenceCount > 1 ? "↩" + occurrence.ToString(CultureInfo.InvariantCulture) : "↩";
+        }
     }
 
     public sealed class LinkReference
@@ -181,6 +210,7 @@ namespace CodexMarkdownReader.Markdown
 
     public sealed class MarkdownDocument
     {
+        internal bool MayDefineMathMacros;
         public List<Block> Blocks = new List<Block>();
         public Dictionary<string, LinkReference> References = new Dictionary<string, LinkReference>(StringComparer.Ordinal);
         public Dictionary<string, FootnoteDefinition> Footnotes = new Dictionary<string, FootnoteDefinition>(StringComparer.Ordinal);

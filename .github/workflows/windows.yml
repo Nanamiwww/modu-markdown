@@ -1,0 +1,77 @@
+name: Windows build and self-test
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build portable reader and run regression tests
+        shell: powershell
+        run: ./build.ps1
+      - name: Package and test the exact files for distribution
+        shell: powershell
+        run: ./release-tools/package.ps1
+      - name: Collect self-test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-self-test
+          path: |
+            dist/build-log.txt
+            dist/selftest-report.txt
+            dist/portable-selftest.txt
+      - name: Stage verified release files
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release] ')
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: |
+            dist/ModuMarkdown-*-win.zip
+            dist/SHA256SUMS.txt
+            dist/release-notes.md
+          if-no-files-found: error
+
+  publish:
+    needs: build-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release] ')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: bundle
+      - name: Publish verified Windows ZIP and checksum
+        working-directory: bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS.txt
+          files=(ModuMarkdown-*-win.zip)
+          [[ ${#files[@]} == 1 && ${files[0]} =~ ^ModuMarkdown-([0-9]+\.[0-9]+(\.[0-9]+)?)-win\.zip$ ]]
+          version="${BASH_REMATCH[1]}"
+          tag="v$version"
+          repo="$GITHUB_REPOSITORY"
+          if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+            [[ "$(gh release view "$tag" --repo "$repo" --json isDraft,targetCommitish --jq '[.isDraft,.targetCommitish]|join(" ")')" == "true $GITHUB_SHA" ]]
+          else
+            gh release create "$tag" --repo "$repo" --target "$GITHUB_SHA" --draft --title "墨读 Markdown $tag" --notes-file release-notes.md
+          fi
+          gh release upload "$tag" "${files[0]}" SHA256SUMS.txt --repo "$repo" --clobber
+          release_id="$(gh api --paginate "repos/$repo/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\" and .draft) | .id")"
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          for asset in "${files[0]}" SHA256SUMS.txt; do
+            expected="sha256:$(sha256sum "$asset" | cut -d' ' -f1)"
+            actual="$(gh api "repos/$repo/releases/$release_id/assets" --jq ".[] | select(.name == \"$asset\") | .digest")"
+            [[ "$actual" == "$expected" ]]
+          done
+          gh release edit "$tag" --repo "$repo" --draft=false --latest

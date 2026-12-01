@@ -36,8 +36,8 @@ namespace CodexMarkdownReader.Tests
 
         public static int Run(string reportPath)
         {
-            reportFile = reportPath ?? Path.Combine(Path.GetTempPath(), "CodexMarkdownReader-selftest.txt");
-            string temp = Path.Combine(Path.GetTempPath(), "CodexMarkdownReader-selftest-" + Guid.NewGuid().ToString("N"));
+            reportFile = reportPath ?? Path.Combine(Path.GetTempPath(), "ModuMarkdown-selftest.txt");
+            string temp = Path.Combine(Path.GetTempPath(), "mdt-" + Guid.NewGuid().ToString("N").Substring(0, 20));
             Directory.CreateDirectory(temp);
             AppSettings.TestDataDirectory = Path.Combine(temp, "profile");
             ReaderApp.InitializeForTests(new AppSettings());
@@ -92,6 +92,10 @@ namespace CodexMarkdownReader.Tests
                 Group("2.0.6 复审：剩余问题、扩展清单与 120 组精确幂次", ExtendedAudit206Checks);
                 Group("2.0.7 复审：数值参数里的注释（F25）", NumberCommentChecks);
                 Group("2.0.7 复审：F25 与扩展清单对照", ExtendedAudit207Checks);
+                Group("跨文档阅读位置与新窗口锚点", delegate { ReadingPositionChecks(temp); });
+                Group("文件、草稿和多进程设置", delegate { ReaderStorageChecks(temp); });
+                Group("完整文档的预览、复制和 HTML 导出", delegate { ReaderRenderingChecks(temp); });
+                Group("长文查找、视图切换和高亮", delegate { ReaderFindChecks(temp); });
             }
             finally
             {
@@ -410,7 +414,7 @@ namespace CodexMarkdownReader.Tests
             File.WriteAllText(Path.Combine(directory, "门控 报告.md"), "# space");
 
             Check("绝对目录链接（file://）", LinkPolicy.Resolve(new Uri(linkedDirectory).AbsoluteUri, directory).Kind == LinkKind.LocalDirectory);
-            Check("正斜杠绝对文件路径", LinkPolicy.Resolve(pdf.Replace('\\', '/'), directory).Kind == LinkKind.LocalFile);
+            Check("正斜杠绝对文件路径", LinkPolicy.Resolve(pdf.Replace('\\', '/').Replace("%", "%25").Replace("#", "%23"), directory).Kind == LinkKind.LocalFile);
             Check("相对目录链接", LinkPolicy.Resolve("中文%20空格/", directory).Kind == LinkKind.LocalDirectory);
             Check("相对文件链接（%20 编码）", LinkPolicy.Resolve("中文%20空格/报告%201.pdf", directory).Kind == LinkKind.LocalFile);
             LinkTarget fragment = LinkPolicy.Resolve(new Uri(pdf).AbsoluteUri + "#page=3", directory);
@@ -959,7 +963,7 @@ namespace CodexMarkdownReader.Tests
             if (String.Equals(mode, "parse", StringComparison.OrdinalIgnoreCase)) return ParseProbe(file);
             if (String.Equals(mode, "math-fuzz", StringComparison.OrdinalIgnoreCase)) return MathFuzzProbe(file);
             if (String.Equals(mode, "gallery", StringComparison.OrdinalIgnoreCase)) return GalleryProbe(file);
-            string temp = Path.Combine(Path.GetTempPath(), "CodexMarkdownReader-probe-" + Guid.NewGuid().ToString("N"));
+            string temp = Path.Combine(Path.GetTempPath(), "ModuMarkdown-probe-" + Guid.NewGuid().ToString("N"));
             try
             {
                 AppSettings.TestDataDirectory = Path.Combine(temp, "profile");
@@ -1233,6 +1237,20 @@ namespace CodexMarkdownReader.Tests
             }
         }
 
+        // Pick valid local ANSI bytes which really trigger the reader's non-UTF-8 path.
+        // Western Windows encodes unrepresentable Chinese characters as ASCII question marks.
+        private static string LocalEncodingSample(Encoding encoding)
+        {
+            foreach (string sample in new string[] { "简体中文", "漢字", "한국어", "café", "Ж", "Ω", "ش", "ש", "ก" })
+            {
+                byte[] bytes = encoding.GetBytes(sample);
+                if (encoding.GetString(bytes) != sample) continue;
+                try { new UTF8Encoding(false, true).GetString(bytes); }
+                catch (DecoderFallbackException) { return sample; }
+            }
+            throw new InvalidOperationException("没有适合代码页 " + encoding.CodePage + " 的测试文本");
+        }
+
         private static void ReviewEncodingChecks(string temp)
         {
             string folder = Path.Combine(temp, "review-encoding");
@@ -1288,11 +1306,12 @@ namespace CodexMarkdownReader.Tests
 
                 // Unchanged: a file detected as the ANSI code page keeps it when it is refreshed.
                 string detected = Path.Combine(folder, "ansi.md");
-                File.WriteAllBytes(detected, ansi.GetBytes("简体中文"));
+                string sample = LocalEncodingSample(ansi);
+                File.WriteAllBytes(detected, ansi.GetBytes(sample));
                 window = new MainWindow(detected, null, false);
-                File.WriteAllBytes(detected, ansi.GetBytes("简体中文更新"));
+                File.WriteAllBytes(detected, ansi.GetBytes(sample + " updated"));
                 window.CheckDiskStateForTest();
-                Check("[复审4] 自动识别为 ANSI（GBK）的文件刷新后仍正确显示", window.SourceBoxForTest.Text == "简体中文更新");
+                Check("[复审4] 系统 ANSI 编码的文件刷新后仍正确显示", window.FormatForTest.CodePage == ansi.CodePage && window.SourceBoxForTest.Text == sample + " updated");
             }
             finally
             {

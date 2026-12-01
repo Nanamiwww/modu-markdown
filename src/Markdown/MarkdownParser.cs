@@ -14,6 +14,53 @@ namespace CodexMarkdownReader.Markdown
     public sealed class MarkdownParser
     {
         private const int MaxDepth = 24;
+        // Container parsers see expanded structural indentation. The verbatim slice and
+        // its source column travel together so nested tab stops and copied code both survive.
+        private struct SourceLine
+        {
+            private readonly string raw;
+            private readonly int column;
+            public readonly string Text;
+
+            public SourceLine(string raw, int column)
+            {
+                this.raw = raw;
+                this.column = column;
+                Text = TextUtil.ExpandLeadingTabs(raw, column);
+            }
+
+            public int ColumnsThrough(int characters)
+            {
+                int end = column;
+                for (int i = 0; i < characters; i++)
+                    end += Text[i] == '\t' ? 4 - end % 4 : 1;
+                return end - column;
+            }
+
+            public SourceLine AfterCharacters(int count) { return AfterColumns(ColumnsThrough(count)); }
+
+            public SourceLine AfterColumns(int count)
+            {
+                return count == 0 ? this : new SourceLine(Suffix(count), column + count);
+            }
+
+            public string CodeWithoutIndent(int indent)
+            {
+                return Suffix(Math.Min(indent, TextUtil.LeadingSpaces(Text)));
+            }
+
+            private string Suffix(int count)
+            {
+                if (count == 0) return raw;
+                int target = column + count, end = column, index = 0;
+                while (index < raw.Length && end < target)
+                    end += raw[index++] == '\t' ? 4 - end % 4 : 1;
+                string suffix = raw.Substring(index);
+                // Only a tab straddling a structural boundary is partially expanded.
+                return end > target ? new string(' ', end - target) + suffix : suffix;
+            }
+        }
+
         private static readonly Regex FenceOpen = new Regex(@"^(`{3,}|~{3,})(.*)$", RegexOptions.Compiled);
         private static readonly Regex AtxHeading = new Regex(@"^(#{1,6})(?:[ \t]+(.*?))?[ \t]*$", RegexOptions.Compiled);
         private static readonly Regex AtxClosing = new Regex(@"(?:^|[ \t]+)#+[ \t]*$", RegexOptions.Compiled);
@@ -37,13 +84,14 @@ namespace CodexMarkdownReader.Markdown
         {
             MarkdownDocument document = new MarkdownDocument();
             string normalized = (markdown ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
+            document.MayDefineMathMacros = TexSource.MayDefineMacros(normalized);
             if (normalized.Length > 0 && normalized[0] == '﻿') normalized = normalized.Substring(1);
             string[] raw = normalized.Split('\n');
-            List<string> lines = new List<string>(raw.Length);
+            List<SourceLine> lines = new List<SourceLine>(raw.Length);
             List<int> numbers = new List<int>(raw.Length);
             for (int i = 0; i < raw.Length; i++)
             {
-                lines.Add(TextUtil.ExpandLeadingTabs(raw[i]));
+                lines.Add(new SourceLine(raw[i], 0));
                 numbers.Add(i);
             }
             MarkdownParser parser = new MarkdownParser(document);
@@ -54,13 +102,13 @@ namespace CodexMarkdownReader.Markdown
 
         // ------------------------------------------------------------------ blocks
 
-        private List<Block> ParseBlocks(List<string> lines, List<int> numbers, int depth)
+        private List<Block> ParseBlocks(List<SourceLine> lines, List<int> numbers, int depth)
         {
             List<Block> result = new List<Block>();
             int i = 0;
             while (i < lines.Count)
             {
-                string line = lines[i];
+                string line = lines[i].Text;
                 if (TextUtil.IsBlank(line)) { i++; continue; }
                 if (depth > MaxDepth) { i = AddParagraph(result, lines, numbers, i); continue; }
 
@@ -114,7 +162,7 @@ namespace CodexMarkdownReader.Markdown
                 }
 
                 ListMarker marker;
-                if (TryParseListMarker(line, out marker))
+                if (TryParseListMarker(lines[i], out marker))
                 {
                     i = AddList(result, lines, numbers, i, marker, depth);
                     continue;
@@ -146,13 +194,13 @@ namespace CodexMarkdownReader.Markdown
             return result;
         }
 
-        private int AddParagraph(List<Block> result, List<string> lines, List<int> numbers, int index)
+        private int AddParagraph(List<Block> result, List<SourceLine> lines, List<int> numbers, int index)
         {
             StringBuilder text = new StringBuilder();
             int i = index;
             while (i < lines.Count)
             {
-                string line = lines[i];
+                string line = lines[i].Text;
                 if (TextUtil.IsBlank(line)) break;
                 if (i > index)
                 {
@@ -178,9 +226,9 @@ namespace CodexMarkdownReader.Markdown
             return Math.Max(i, index + 1);
         }
 
-        private bool CanInterruptParagraph(List<string> lines, int i)
+        private bool CanInterruptParagraph(List<SourceLine> lines, int i)
         {
-            string line = lines[i];
+            string line = lines[i].Text;
             int indent = TextUtil.LeadingSpaces(line);
             if (indent >= 4) return false;
             string trimmed = line.Substring(indent);
@@ -192,31 +240,31 @@ namespace CodexMarkdownReader.Markdown
             if (trimmed[0] == '>') return true;
             if (IsMathStart(trimmed)) return true;
             ListMarker marker;
-            if (TryParseListMarker(line, out marker) && !marker.Empty && (!marker.Ordered || marker.Number == 1)) return true;
+            if (TryParseListMarker(lines[i], out marker) && !marker.Empty && (!marker.Ordered || marker.Number == 1)) return true;
             if (IsTableStart(lines, i)) return true;
             if (FootnoteDefinitionStart.IsMatch(line)) return true;
             return false;
         }
 
         /// <summary>Used for lazy continuation lines: any recognizable block start ends the lazy text.</summary>
-        private bool StartsBlock(List<string> lines, int i)
+        private bool StartsBlock(List<SourceLine> lines, int i)
         {
             if (CanInterruptParagraph(lines, i)) return true;
             ListMarker marker;
             return TryParseListMarker(lines[i], out marker);
         }
 
-        private int AddIndentedCode(List<Block> result, List<string> lines, List<int> numbers, int index)
+        private int AddIndentedCode(List<Block> result, List<SourceLine> lines, List<int> numbers, int index)
         {
             List<string> content = new List<string>();
             int i = index;
             int lastContent = index;
-            while (i < lines.Count && (TextUtil.IsBlank(lines[i]) || TextUtil.LeadingSpaces(lines[i]) >= 4))
+            while (i < lines.Count && (TextUtil.IsBlank(lines[i].Text) || TextUtil.LeadingSpaces(lines[i].Text) >= 4))
             {
-                if (!TextUtil.IsBlank(lines[i])) lastContent = i;
+                if (!TextUtil.IsBlank(lines[i].Text)) lastContent = i;
                 i++;
             }
-            for (int k = index; k <= lastContent; k++) content.Add(TextUtil.IsBlank(lines[k]) ? "" : TextUtil.RemoveIndent(lines[k], 4));
+            for (int k = index; k <= lastContent; k++) content.Add(lines[k].CodeWithoutIndent(4));
             Block block = new Block(BlockKind.CodeBlock, numbers[index]);
             block.SourceEndLine = numbers[lastContent];
             block.Info = "";
@@ -225,7 +273,7 @@ namespace CodexMarkdownReader.Markdown
             return lastContent + 1;
         }
 
-        private int AddFence(List<Block> result, List<string> lines, List<int> numbers, int index, int indent, Match opener)
+        private int AddFence(List<Block> result, List<SourceLine> lines, List<int> numbers, int index, int indent, Match opener)
         {
             string marker = opener.Groups[1].Value;
             char markerChar = marker[0];
@@ -235,7 +283,7 @@ namespace CodexMarkdownReader.Markdown
             bool closed = false;
             while (i < lines.Count)
             {
-                string line = lines[i];
+                string line = lines[i].Text;
                 int lineIndent = TextUtil.LeadingSpaces(line);
                 if (lineIndent <= 3)
                 {
@@ -244,7 +292,7 @@ namespace CodexMarkdownReader.Markdown
                     while (run < trimmed.Length && trimmed[run] == markerChar) run++;
                     if (run >= marker.Length && run == trimmed.Length) { closed = true; break; }
                 }
-                content.Add(TextUtil.RemoveIndent(line, indent));
+                content.Add(lines[i].CodeWithoutIndent(indent));
                 i++;
             }
             Block block = new Block(BlockKind.CodeBlock, numbers[index]);
@@ -260,53 +308,36 @@ namespace CodexMarkdownReader.Markdown
             return trimmed.StartsWith("$$", StringComparison.Ordinal) || trimmed.StartsWith("\\[", StringComparison.Ordinal);
         }
 
-        private int AddMathBlock(List<Block> result, List<string> lines, List<int> numbers, int index)
+        private int AddMathBlock(List<Block> result, List<SourceLine> lines, List<int> numbers, int index)
         {
-            string first = lines[index].TrimStart();
+            string first = lines[index].Text.TrimStart();
             string opener = first.StartsWith("$$", StringComparison.Ordinal) ? "$$" : "\\[";
             string closer = opener == "$$" ? "$$" : "\\]";
-            StringBuilder formula = new StringBuilder();
-            string remainder = first.Substring(opener.Length);
-            int next = index + 1;
-            bool closed = TryAppendUntilMathCloser(formula, remainder, closer);
-            // A previous search already showed that no line from here on closes this kind of block.
+            if (opener == "$$" && first.Substring(2).Trim().Length == 0 &&
+                index + 1 < lines.Count && TextUtil.IsBlank(lines[index + 1].Text)) return index;
             ScanMemo memo = MemoFor(lines);
-            if (!closed && next >= (opener == "$$" ? memo.NoDollarCloser : memo.NoBracketCloser)) return index;
-            bool hasContent = remainder.Trim().Length > 0;
-            while (!closed && next < lines.Count)
+            if (index >= (opener == "$$" ? memo.NoDollarCloser : memo.NoBracketCloser)) return index;
+            memo.PrepareMath(lines);
+            int start = memo.LineStarts[index] + lines[index].Text.Length - first.Length + 2;
+            int reusableFrom;
+            int close = TexSource.FindBlockClose(memo.MathText, start, closer, out reusableFrom);
+            if (close < 0)
             {
-                bool blank = TextUtil.IsBlank(lines[next]);
-                if (blank && opener == "$$" && !hasContent) break;
-                if (!blank) hasContent = true;
-                if (formula.Length > 0) formula.Append('\n');
-                closed = TryAppendUntilMathCloser(formula, lines[next], closer);
-                next++;
-            }
-            if (!closed)
-            {
-                if (next >= lines.Count)
-                {
-                    if (opener == "$$") memo.NoDollarCloser = Math.Min(memo.NoDollarCloser, index + 1);
-                    else memo.NoBracketCloser = Math.Min(memo.NoBracketCloser, index + 1);
-                }
+                int next = Array.BinarySearch(memo.LineStarts, reusableFrom);
+                next = Math.Max(index + 1, next < 0 ? ~next : next);
+                if (opener == "$$") memo.NoDollarCloser = Math.Min(memo.NoDollarCloser, next);
+                else memo.NoBracketCloser = Math.Min(memo.NoBracketCloser, next);
                 return index;
             }
-            string source = formula.ToString().Trim();
+            string source = memo.MathText.Substring(start, close - start).Trim();
             if (source.Length == 0) return index;
+            int last = Array.BinarySearch(memo.LineStarts, close);
+            if (last < 0) last = ~last - 1;
             Block block = new Block(BlockKind.MathBlock, numbers[index]);
-            block.SourceEndLine = numbers[next - 1];
+            block.SourceEndLine = numbers[last];
             block.RawText = source;
             result.Add(block);
-            return next;
-        }
-
-        private static bool TryAppendUntilMathCloser(StringBuilder target, string value, string closer)
-        {
-            int close = FindUnescaped(value, closer, 0);
-            if (close < 0) { target.Append(value); return false; }
-            if (value.Substring(close + closer.Length).Trim().Length != 0) { target.Append(value); return false; }
-            target.Append(value.Substring(0, close));
-            return true;
+            return last + 1;
         }
 
         internal static int FindUnescaped(string value, string token, int start)
@@ -324,12 +355,12 @@ namespace CodexMarkdownReader.Markdown
             return -1;
         }
 
-        private int FindCommentEnd(List<string> lines, int index)
+        private int FindCommentEnd(List<SourceLine> lines, int index)
         {
-            int start = lines[index].IndexOf("<!--", StringComparison.Ordinal) + 4;
-            int end = lines[index].IndexOf("-->", start, StringComparison.Ordinal);
+            int start = lines[index].Text.IndexOf("<!--", StringComparison.Ordinal) + 4;
+            int end = lines[index].Text.IndexOf("-->", start, StringComparison.Ordinal);
             // Only hide the block if nothing but whitespace follows the comment.
-            if (end >= 0) return lines[index].Substring(end + 3).Trim().Length != 0 ? -1 : index;
+            if (end >= 0) return lines[index].Text.Substring(end + 3).Trim().Length != 0 ? -1 : index;
             // The comment continues on the first later line containing "-->", unless the search reaches a blank line
             // more than 200 lines down first. Both lines come from tables built once per list of lines: searching
             // forward from every unclosed "<!--" took seconds for a few thousand of them.
@@ -339,8 +370,8 @@ namespace CodexMarkdownReader.Markdown
             if (close < 0) return -1;
             int stop = memo.NextBlank[Math.Min(index + 201, lines.Count)];
             if (stop >= 0 && stop < close) return -1;
-            end = lines[close].IndexOf("-->", StringComparison.Ordinal);
-            return lines[close].Substring(end + 3).Trim().Length != 0 ? -1 : close;
+            end = lines[close].Text.IndexOf("-->", StringComparison.Ordinal);
+            return lines[close].Text.Substring(end + 3).Trim().Length != 0 ? -1 : close;
         }
 
         /// <summary>
@@ -355,7 +386,24 @@ namespace CodexMarkdownReader.Markdown
             /// <summary>For each line: the first line at or after it that contains "-->" / that is blank (-1: none).</summary>
             public int[] NextCommentClose, NextBlank;
 
-            public void PrepareComments(List<string> lines)
+            public string MathText;
+            public int[] LineStarts;
+
+            public void PrepareMath(List<SourceLine> lines)
+            {
+                if (MathText != null) return;
+                var text = new StringBuilder();
+                LineStarts = new int[lines.Count];
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    if (i > 0) text.Append('\n');
+                    LineStarts[i] = text.Length;
+                    text.Append(lines[i].Text);
+                }
+                MathText = text.ToString();
+            }
+
+            public void PrepareComments(List<SourceLine> lines)
             {
                 if (NextCommentClose != null) return;
                 int count = lines.Count;
@@ -365,50 +413,44 @@ namespace CodexMarkdownReader.Markdown
                 NextBlank[count] = -1;
                 for (int i = count - 1; i >= 0; i--)
                 {
-                    NextCommentClose[i] = lines[i].IndexOf("-->", StringComparison.Ordinal) >= 0 ? i : NextCommentClose[i + 1];
-                    NextBlank[i] = TextUtil.IsBlank(lines[i]) ? i : NextBlank[i + 1];
+                    NextCommentClose[i] = lines[i].Text.IndexOf("-->", StringComparison.Ordinal) >= 0 ? i : NextCommentClose[i + 1];
+                    NextBlank[i] = TextUtil.IsBlank(lines[i].Text) ? i : NextBlank[i + 1];
                 }
             }
         }
 
-        private sealed class SameList : IEqualityComparer<List<string>>
-        {
-            public bool Equals(List<string> a, List<string> b) { return ReferenceEquals(a, b); }
-            public int GetHashCode(List<string> list) { return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(list); }
-        }
+        private readonly Dictionary<List<SourceLine>, ScanMemo> scanMemos = new Dictionary<List<SourceLine>, ScanMemo>();
 
-        private readonly Dictionary<List<string>, ScanMemo> scanMemos = new Dictionary<List<string>, ScanMemo>(new SameList());
-
-        private ScanMemo MemoFor(List<string> lines)
+        private ScanMemo MemoFor(List<SourceLine> lines)
         {
             ScanMemo memo;
             if (!scanMemos.TryGetValue(lines, out memo)) { memo = new ScanMemo(); scanMemos[lines] = memo; }
             return memo;
         }
 
-        private int AddQuote(List<Block> result, List<string> lines, List<int> numbers, int index, int depth)
+        private int AddQuote(List<Block> result, List<SourceLine> lines, List<int> numbers, int index, int depth)
         {
-            List<string> inner = new List<string>();
+            List<SourceLine> inner = new List<SourceLine>();
             List<int> innerNumbers = new List<int>();
             int i = index;
             while (i < lines.Count)
             {
-                string line = lines[i];
+                string line = lines[i].Text;
                 int indent = TextUtil.LeadingSpaces(line);
                 if (indent <= 3 && indent < line.Length && line[indent] == '>')
                 {
-                    string content = line.Substring(indent + 1);
-                    if (content.StartsWith(" ", StringComparison.Ordinal)) content = content.Substring(1);
-                    inner.Add(TextUtil.ExpandLeadingTabs(content));
+                    int prefix = indent + 1;
+                    if (prefix < line.Length && (line[prefix] == ' ' || line[prefix] == '\t')) prefix++;
+                    inner.Add(lines[i].AfterColumns(prefix));
                     innerNumbers.Add(numbers[i]);
                     i++;
                     continue;
                 }
                 if (TextUtil.IsBlank(line)) break;
                 // Lazy continuation of a paragraph inside the quote.
-                if (inner.Count > 0 && !TextUtil.IsBlank(inner[inner.Count - 1]) && !StartsBlock(lines, i) && !LastLineOpensFence(inner))
+                if (inner.Count > 0 && !TextUtil.IsBlank(inner[inner.Count - 1].Text) && !StartsBlock(lines, i) && !LastLineOpensFence(inner))
                 {
-                    inner.Add(line.TrimStart());
+                    inner.Add(lines[i].AfterColumns(TextUtil.LeadingSpaces(line)));
                     innerNumbers.Add(numbers[i]);
                     i++;
                     continue;
@@ -419,10 +461,10 @@ namespace CodexMarkdownReader.Markdown
             Block quote = new Block(BlockKind.Quote, numbers[index]);
             quote.SourceEndLine = numbers[i - 1];
             int firstContent = 0;
-            while (firstContent < inner.Count && TextUtil.IsBlank(inner[firstContent])) firstContent++;
+            while (firstContent < inner.Count && TextUtil.IsBlank(inner[firstContent].Text)) firstContent++;
             if (firstContent < inner.Count)
             {
-                Match alert = AlertMarker.Match(inner[firstContent]);
+                Match alert = AlertMarker.Match(inner[firstContent].Text);
                 if (alert.Success)
                 {
                     quote.AlertKind = alert.Groups[1].Value.ToUpperInvariant();
@@ -435,12 +477,12 @@ namespace CodexMarkdownReader.Markdown
             return i;
         }
 
-        private static bool LastLineOpensFence(List<string> lines)
+        private static bool LastLineOpensFence(List<SourceLine> lines)
         {
             int open = 0;
-            foreach (string line in lines)
+            foreach (SourceLine line in lines)
             {
-                string trimmed = line.TrimStart();
+                string trimmed = line.Text.TrimStart();
                 if (trimmed.StartsWith("```", StringComparison.Ordinal) || trimmed.StartsWith("~~~", StringComparison.Ordinal)) open ^= 1;
             }
             return open == 1;
@@ -454,12 +496,12 @@ namespace CodexMarkdownReader.Markdown
             public char Bullet;          // '-', '+', '*' or the ordered delimiter '.' / ')'
             public int Number;
             public int ContentIndent;    // columns to strip from continuation lines
-            public string Content;       // first line content
             public bool Empty;
         }
 
-        private static bool TryParseListMarker(string line, out ListMarker marker)
+        private static bool TryParseListMarker(SourceLine source, out ListMarker marker)
         {
+            string line = source.Text;
             marker = new ListMarker();
             int indent = TextUtil.LeadingSpaces(line);
             if (indent > 3 || indent >= line.Length) return false;
@@ -487,26 +529,12 @@ namespace CodexMarkdownReader.Markdown
             else return false;
 
             int after = p + markerLength;
-            if (after < line.Length && line[after] != ' ') return false;
-            int spaces = 0;
-            while (after + spaces < line.Length && line[after + spaces] == ' ') spaces++;
-            if (after + spaces >= line.Length)
-            {
-                marker.Empty = true;
-                marker.Content = "";
-                marker.ContentIndent = after + 1;
-                return true;
-            }
-            if (spaces >= 5)
-            {
-                marker.ContentIndent = after + 1;
-                marker.Content = line.Substring(after + 1);
-            }
-            else
-            {
-                marker.ContentIndent = after + spaces;
-                marker.Content = line.Substring(after + spaces);
-            }
+            int end = after;
+            while (end < line.Length && (line[end] == ' ' || line[end] == '\t')) end++;
+            if (end == after && end < line.Length) return false;
+            marker.Empty = end == line.Length;
+            int padding = source.ColumnsThrough(end) - after;
+            marker.ContentIndent = after + (marker.Empty || padding > 4 ? 1 : padding);
             return true;
         }
 
@@ -515,7 +543,7 @@ namespace CodexMarkdownReader.Markdown
             return a.Ordered == b.Ordered && a.Bullet == b.Bullet;
         }
 
-        private int AddList(List<Block> result, List<string> lines, List<int> numbers, int index, ListMarker first, int depth)
+        private int AddList(List<Block> result, List<SourceLine> lines, List<int> numbers, int index, ListMarker first, int depth)
         {
             Block list = new Block(BlockKind.List, numbers[index]);
             list.Ordered = first.Ordered;
@@ -527,20 +555,20 @@ namespace CodexMarkdownReader.Markdown
             ListMarker marker = first;
             while (true)
             {
-                List<string> itemLines = new List<string>();
+                List<SourceLine> itemLines = new List<SourceLine>();
                 List<int> itemNumbers = new List<int>();
-                itemLines.Add(marker.Content);
+                itemLines.Add(lines[i].AfterColumns(marker.ContentIndent));
                 itemNumbers.Add(numbers[i]);
                 int j = i + 1;
                 bool previousBlank = marker.Empty;
                 while (j < lines.Count)
                 {
-                    string line = lines[j];
+                    string line = lines[j].Text;
                     if (TextUtil.IsBlank(line))
                     {
                         // An empty list item may only be followed by indented content without a gap.
                         if (marker.Empty && itemLines.Count == 1) break;
-                        itemLines.Add("");
+                        itemLines.Add(lines[j].AfterColumns(marker.ContentIndent));
                         itemNumbers.Add(numbers[j]);
                         previousBlank = true;
                         j++;
@@ -549,7 +577,7 @@ namespace CodexMarkdownReader.Markdown
                     int indent = TextUtil.LeadingSpaces(line);
                     if (indent >= marker.ContentIndent)
                     {
-                        itemLines.Add(TextUtil.RemoveIndent(line, marker.ContentIndent));
+                        itemLines.Add(lines[j].AfterColumns(marker.ContentIndent));
                         itemNumbers.Add(numbers[j]);
                         previousBlank = false;
                         j++;
@@ -557,7 +585,7 @@ namespace CodexMarkdownReader.Markdown
                     }
                     if (!previousBlank && !StartsBlock(lines, j) && !LastLineOpensFence(itemLines))
                     {
-                        itemLines.Add(line.TrimStart());
+                        itemLines.Add(lines[j].AfterColumns(TextUtil.LeadingSpaces(line)));
                         itemNumbers.Add(numbers[j]);
                         j++;
                         continue;
@@ -566,23 +594,23 @@ namespace CodexMarkdownReader.Markdown
                 }
 
                 int trailingBlank = 0;
-                while (itemLines.Count > 1 && TextUtil.IsBlank(itemLines[itemLines.Count - 1]))
+                while (itemLines.Count > 1 && TextUtil.IsBlank(itemLines[itemLines.Count - 1].Text))
                 {
                     itemLines.RemoveAt(itemLines.Count - 1);
                     itemNumbers.RemoveAt(itemNumbers.Count - 1);
                     trailingBlank++;
                 }
                 bool internalBlank = false;
-                for (int k = 1; k < itemLines.Count; k++) if (TextUtil.IsBlank(itemLines[k])) { internalBlank = true; break; }
+                for (int k = 1; k < itemLines.Count; k++) if (TextUtil.IsBlank(itemLines[k].Text)) { internalBlank = true; break; }
 
                 Block item = new Block(BlockKind.ListItem, numbers[i]);
                 item.SourceEndLine = itemNumbers[itemNumbers.Count - 1];
-                Match task = TaskMarker.Match(itemLines[0]);
+                Match task = TaskMarker.Match(itemLines[0].Text);
                 if (task.Success)
                 {
                     item.IsTask = true;
                     item.TaskChecked = task.Groups[1].Value != " ";
-                    itemLines[0] = itemLines[0].Substring(task.Length);
+                    itemLines[0] = itemLines[0].AfterCharacters(task.Length);
                 }
                 item.Children = ParseBlocks(itemLines, itemNumbers, depth + 1);
                 if (internalBlank && item.Children.Count > 1 && HasBlankBetweenChildren(item, itemLines, itemNumbers)) list.Tight = false;
@@ -590,7 +618,7 @@ namespace CodexMarkdownReader.Markdown
                 list.SourceEndLine = item.SourceEndLine;
 
                 ListMarker nextMarker;
-                if (j < lines.Count && !TextUtil.IsBlank(lines[j]) && !IsThematicBreakLine(lines[j]) &&
+                if (j < lines.Count && !TextUtil.IsBlank(lines[j].Text) && !IsThematicBreakLine(lines[j].Text) &&
                     TryParseListMarker(lines[j], out nextMarker) && SameListType(first, nextMarker))
                 {
                     if (trailingBlank > 0) list.Tight = false;
@@ -605,7 +633,7 @@ namespace CodexMarkdownReader.Markdown
             return i;
         }
 
-        private static bool HasBlankBetweenChildren(Block item, List<string> itemLines, List<int> itemNumbers)
+        private static bool HasBlankBetweenChildren(Block item, List<SourceLine> itemLines, List<int> itemNumbers)
         {
             // Loose when a blank line separates two direct children (not a blank inside a code block).
             for (int c = 1; c < item.Children.Count; c++)
@@ -615,7 +643,7 @@ namespace CodexMarkdownReader.Markdown
                 for (int k = 0; k < itemNumbers.Count; k++)
                 {
                     int line = itemNumbers[k];
-                    if (line > previousEnd && line < nextStart && TextUtil.IsBlank(itemLines[k])) return true;
+                    if (line > previousEnd && line < nextStart && TextUtil.IsBlank(itemLines[k].Text)) return true;
                 }
             }
             return false;
@@ -629,13 +657,13 @@ namespace CodexMarkdownReader.Markdown
 
         // ------------------------------------------------------------------ tables
 
-        private static bool IsTableStart(List<string> lines, int i)
+        private static bool IsTableStart(List<SourceLine> lines, int i)
         {
             if (i + 1 >= lines.Count) return false;
-            string header = lines[i];
+            string header = lines[i].Text;
             if (header.IndexOf('|') < 0 || TextUtil.LeadingSpaces(header) > 3) return false;
             List<string> delimiter;
-            if (!TryParseDelimiterRow(lines[i + 1], out delimiter)) return false;
+            if (!TryParseDelimiterRow(lines[i + 1].Text, out delimiter)) return false;
             List<string> cells = SplitTableRow(header);
             return cells.Count == delimiter.Count;
         }
@@ -682,10 +710,10 @@ namespace CodexMarkdownReader.Markdown
             return result;
         }
 
-        private int AddTable(List<Block> result, List<string> lines, List<int> numbers, int index)
+        private int AddTable(List<Block> result, List<SourceLine> lines, List<int> numbers, int index)
         {
             List<string> delimiter;
-            TryParseDelimiterRow(lines[index + 1], out delimiter);
+            TryParseDelimiterRow(lines[index + 1].Text, out delimiter);
             Block table = new Block(BlockKind.Table, numbers[index]);
             table.Aligns = new List<TableAlign>();
             foreach (string cell in delimiter)
@@ -694,12 +722,12 @@ namespace CodexMarkdownReader.Markdown
                 bool left = d.StartsWith(":", StringComparison.Ordinal), right = d.EndsWith(":", StringComparison.Ordinal);
                 table.Aligns.Add(left && right ? TableAlign.Center : right ? TableAlign.Right : left ? TableAlign.Left : TableAlign.None);
             }
-            table.RawHeader = SplitTableRow(lines[index]);
+            table.RawHeader = SplitTableRow(lines[index].Text);
             table.RawRows = new List<List<string>>();
             int i = index + 2;
-            while (i < lines.Count && !TextUtil.IsBlank(lines[i]) && lines[i].IndexOf('|') >= 0 && !CanInterruptParagraphSimple(lines[i]))
+            while (i < lines.Count && !TextUtil.IsBlank(lines[i].Text) && lines[i].Text.IndexOf('|') >= 0 && !CanInterruptParagraphSimple(lines[i].Text))
             {
-                table.RawRows.Add(SplitTableRow(lines[i]));
+                table.RawRows.Add(SplitTableRow(lines[i].Text));
                 i++;
             }
             table.SourceEndLine = numbers[i - 1];
@@ -733,24 +761,24 @@ namespace CodexMarkdownReader.Markdown
             document.References[label] = reference;
         }
 
-        private int AddFootnoteDefinition(List<string> lines, List<int> numbers, int index, Match start, int depth)
+        private int AddFootnoteDefinition(List<SourceLine> lines, List<int> numbers, int index, Match start, int depth)
         {
-            List<string> inner = new List<string>();
+            List<SourceLine> inner = new List<SourceLine>();
             List<int> innerNumbers = new List<int>();
-            inner.Add(start.Groups[2].Value);
+            inner.Add(lines[index].AfterCharacters(start.Groups[2].Index));
             innerNumbers.Add(numbers[index]);
             int i = index + 1;
             bool previousBlank = false;
             while (i < lines.Count)
             {
-                string line = lines[i];
-                if (TextUtil.IsBlank(line)) { inner.Add(""); innerNumbers.Add(numbers[i]); previousBlank = true; i++; continue; }
+                string line = lines[i].Text;
+                if (TextUtil.IsBlank(line)) { inner.Add(lines[i].AfterColumns(4)); innerNumbers.Add(numbers[i]); previousBlank = true; i++; continue; }
                 int indent = TextUtil.LeadingSpaces(line);
-                if (indent >= 2) { inner.Add(TextUtil.RemoveIndent(line, Math.Min(indent, 4))); innerNumbers.Add(numbers[i]); previousBlank = false; i++; continue; }
-                if (!previousBlank && !StartsBlock(lines, i)) { inner.Add(line.TrimStart()); innerNumbers.Add(numbers[i]); i++; continue; }
+                if (indent >= 2) { inner.Add(lines[i].AfterColumns(Math.Min(indent, 4))); innerNumbers.Add(numbers[i]); previousBlank = false; i++; continue; }
+                if (!previousBlank && !StartsBlock(lines, i)) { inner.Add(lines[i].AfterColumns(TextUtil.LeadingSpaces(line))); innerNumbers.Add(numbers[i]); i++; continue; }
                 break;
             }
-            while (inner.Count > 1 && TextUtil.IsBlank(inner[inner.Count - 1])) { inner.RemoveAt(inner.Count - 1); innerNumbers.RemoveAt(innerNumbers.Count - 1); }
+            while (inner.Count > 1 && TextUtil.IsBlank(inner[inner.Count - 1].Text)) { inner.RemoveAt(inner.Count - 1); innerNumbers.RemoveAt(innerNumbers.Count - 1); }
             string key = start.Groups[1].Value.ToUpperInvariant();
             if (!document.Footnotes.ContainsKey(key))
             {
@@ -773,6 +801,7 @@ namespace CodexMarkdownReader.Markdown
             ParseInlines(document.Blocks, inline, usedIds, true);
             for (int i = 0; i < document.UsedFootnotes.Count; i++)
                 ParseInlines(document.UsedFootnotes[i].Blocks, inline, usedIds, false);
+            foreach (FootnoteDefinition note in document.UsedFootnotes) note.AvoidHeadingCollisions(usedIds);
         }
 
         private void ParseInlines(List<Block> blocks, InlineParser inline, HashSet<string> usedIds, bool collectHeadings)

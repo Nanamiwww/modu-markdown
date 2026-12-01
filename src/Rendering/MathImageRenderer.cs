@@ -38,6 +38,11 @@ namespace CodexMarkdownReader.Rendering
                 image.Height = size.Height;
                 image.Depth = Math.Max(0, FlowDocumentRenderer.MathDepth(visual));
                 image.Tag = tag;
+                if (latex.IndexOf('%') >= 0)
+                {
+                    var host = (System.Windows.Controls.Border)visual;
+                    image.VisibleText = LatexMathLayout.Describe((FrameworkElement)host.Child, false);
+                }
                 return image;
             }
         }

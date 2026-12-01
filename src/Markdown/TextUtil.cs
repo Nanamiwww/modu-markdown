@@ -107,11 +107,12 @@ namespace CodexMarkdownReader.Markdown
         }
 
         /// <summary>Expands tabs in the leading indentation to 4-column stops.</summary>
-        public static string ExpandLeadingTabs(string line)
+        public static string ExpandLeadingTabs(string line) { return ExpandLeadingTabs(line, 0); }
+
+        internal static string ExpandLeadingTabs(string line, int column)
         {
             if (line.IndexOf('\t') < 0) return line;
             StringBuilder builder = new StringBuilder();
-            int column = 0;
             int i = 0;
             for (; i < line.Length; i++)
             {

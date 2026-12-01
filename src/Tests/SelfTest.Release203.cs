@@ -305,30 +305,31 @@ namespace CodexMarkdownReader.Tests
             ThemedDialog.TestResponder = AuditResponder;
             int ansiPage = Encoding.Default.CodePage == 65001 ? 54936 : Encoding.Default.CodePage;
             Encoding ansi = Encoding.GetEncoding(ansiPage);
+            string localSample = LocalEncodingSample(ansi);
             MainWindow window = null, restored = null;
             try
             {
                 // F07. Detected as GBK, then another program saves the file as UTF-8 with a BOM: 2.0.2 kept reading it as GBK.
                 string detected = Path.Combine(folder, "detected.md");
-                File.WriteAllBytes(detected, ansi.GetBytes("简体中文"));
+                File.WriteAllBytes(detected, ansi.GetBytes(localSample));
                 window = new MainWindow(detected, null, false);
-                bool wasAnsi = window.FormatForTest.CodePage == ansiPage && window.SourceBoxForTest.Text == "简体中文";
+                bool wasAnsi = window.FormatForTest.CodePage == ansiPage && window.SourceBoxForTest.Text == localSample;
                 File.WriteAllBytes(detected, Concat(new byte[] { 0xEF, 0xBB, 0xBF }, Encoding.UTF8.GetBytes("外部程序改存为 UTF-8")));
                 window.CheckDiskStateForTest();
-                Check("[F07] 自动识别为 GBK 的文件被改存为 UTF-8（BOM）：刷新后文字正确，编码随之变为 UTF-8 BOM",
+                Check("[F07] 系统 ANSI 编码文件改存为 UTF-8 BOM 后识别新的编码与文字",
                     wasAnsi && window.SourceBoxForTest.Text == "外部程序改存为 UTF-8" && window.FormatForTest.CodePage == 65001 && window.FormatForTest.Bom);
                 CloseQuietly(window); window = null;
 
                 string ascii = Path.Combine(folder, "ascii.md");
-                File.WriteAllBytes(ascii, ansi.GetBytes("简体中文"));
+                File.WriteAllBytes(ascii, ansi.GetBytes(localSample));
                 window = new MainWindow(ascii, null, false);
                 File.WriteAllBytes(ascii, Encoding.ASCII.GetBytes("plain ascii"));
                 window.CheckDiskStateForTest();
                 bool keptAnsi = window.SourceBoxForTest.Text == "plain ascii" && window.FormatForTest.CodePage == ansiPage;
-                File.WriteAllBytes(ascii, ansi.GetBytes("又改回中文"));
+                File.WriteAllBytes(ascii, ansi.GetBytes(localSample + " again"));
                 window.CheckDiskStateForTest();
-                Check("[F07] 外部改成纯英文时仍按 GBK 保存，之后再写入中文也正确显示",
-                    keptAnsi && window.SourceBoxForTest.Text == "又改回中文" && window.FormatForTest.CodePage == ansiPage);
+                Check("[F07] 外部改成纯英文后保留原 ANSI 编码，再次出现非 ASCII 字符仍正确显示",
+                    keptAnsi && window.SourceBoxForTest.Text == localSample + " again" && window.FormatForTest.CodePage == ansiPage);
                 CloseQuietly(window); window = null;
 
                 string lossy = WriteText(folder, "lossy-refresh.md", "正常的 UTF-8");

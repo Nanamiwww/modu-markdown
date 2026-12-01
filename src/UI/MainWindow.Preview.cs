@@ -56,11 +56,6 @@ namespace CodexMarkdownReader.UI
 
         private void RenderNow(bool preserveScroll)
         {
-            RenderNow(preserveScroll, false);
-        }
-
-        private void RenderNow(bool preserveScroll, bool forFind)
-        {
             string text = source.Text ?? "";
             Stopwatch watch = Stopwatch.StartNew();
             try
@@ -89,8 +84,7 @@ namespace CodexMarkdownReader.UI
                     if (previewScroll != null) previewScroll.ScrollToVerticalOffset(Math.Min(offset, Math.Max(0, previewScroll.ExtentHeight)));
                 }
                 UpdateOutline();
-                previewHighlighted = false;
-                if (!forFind && findBar.Visibility == Visibility.Visible && findInPreview) InvalidateFindResults();
+                PreviewChangedForFind();
             }
             catch (Exception ex)
             {
@@ -210,9 +204,10 @@ namespace CodexMarkdownReader.UI
             // Pixel distances are converted to scroll units, which differ when the preview is zoomed.
             PreviewScrolling.ScrollToTop(previewScroll, element, margin);
             // Check again once layout has settled (long documents finish formatting in the background).
+            int generation = documentGeneration;
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate
             {
-                if (previewScroll == null) return;
+                if (generation != documentGeneration || previewScroll == null) return;
                 MarkProgrammaticPreviewScroll();
                 PreviewScrolling.ScrollToTop(previewScroll, element, margin);
             }));
@@ -302,13 +297,16 @@ namespace CodexMarkdownReader.UI
 
         private void ScrollToAnchorWhenReady(string fragment)
         {
-            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate { ScrollToAnchor(fragment); }));
+            int generation = documentGeneration;
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate { if (generation == documentGeneration) ScrollToAnchor(fragment); }));
         }
 
         private void RestorePreviewOffsetWhenReady(double offset)
         {
+            int generation = documentGeneration;
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate
             {
+                if (generation != documentGeneration) return;
                 EnsureScrollViewers();
                 if (previewScroll == null) return;
                 MarkProgrammaticPreviewScroll();
@@ -326,7 +324,7 @@ namespace CodexMarkdownReader.UI
                     ScrollToAnchor(target.Fragment);
                     return;
                 case LinkKind.MarkdownFile:
-                    if (newWindow) { ReaderApp.OpenInNewWindow(target.Path, null); return; }
+                    if (newWindow) { ReaderApp.OpenInNewWindow(target.Path, null, target.Fragment); return; }
                     if (String.Equals(target.Path, currentPath, StringComparison.OrdinalIgnoreCase))
                     {
                         if (!String.IsNullOrEmpty(target.Fragment)) { PushHistory(); ScrollToAnchor(target.Fragment); }
