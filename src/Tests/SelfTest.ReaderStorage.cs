@@ -16,6 +16,11 @@ namespace CodexMarkdownReader.Tests
             Directory.CreateDirectory(folder);
             CheckSettingsMerge(folder);
             CheckAtomicSave(folder);
+            string diagnostic = Program.DiagnosticSummary(new InvalidOperationException("private message",
+                new FileNotFoundException("private attachment", Path.Combine(folder, "private-user", "document.md"))));
+            Check("诊断摘要保留异常类型并去除消息、文件名与本机路径",
+                diagnostic.Contains("InvalidOperationException") && diagnostic.Contains("FileNotFoundException") &&
+                !diagnostic.Contains("private") && !diagnostic.Contains("document.md"));
             CheckSaveTargetAndDraft(folder);
         }
 

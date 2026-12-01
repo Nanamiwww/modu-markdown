@@ -422,8 +422,8 @@ namespace CodexMarkdownReader.UI
             paths.TextWrapping = TextWrapping.Wrap;
             paths.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
             paths.Text = String.Join(Environment.NewLine, new List<string>(exporter.Attachments).ToArray());
-            new ThemedDialog(this, "附件清单", "发送 HTML 时一并提供以下文件或目录",
-                "清单中的相对路径以导出的 HTML 所在目录为准，发送时请保留目录结构。", null, DialogIcon.Info,
+            new ThemedDialog(this, "附件清单", "请按左侧位置放置附件，再与 HTML 一起发送",
+                "左侧相对于导出的 HTML，右侧是本机来源。导出时不会复制附件；这份清单仅在本机显示。", null, DialogIcon.Info,
                 new string[] { "关闭" }, 0, 0, null, paths).ShowDialog();
         }
 

@@ -91,6 +91,7 @@ namespace CodexMarkdownReader.Markdown
     {
         public InlineKind Kind;
         public string Text;             // text, code, math source, image alt
+        internal string MathLabel;
         public string Href;             // link / image destination (raw, unresolved)
         public string Title;
         public int FootnoteNumber;      // footnote reference display number
@@ -139,8 +140,10 @@ namespace CodexMarkdownReader.Markdown
                 {
                     case InlineKind.Text:
                     case InlineKind.Code:
-                    case InlineKind.Math:
                         builder.Append(inline.Text);
+                        break;
+                    case InlineKind.Math:
+                        builder.Append(inline.MathLabel ?? inline.Text);
                         break;
                     case InlineKind.Image:
                         builder.Append(inline.Text);
@@ -207,6 +210,7 @@ namespace CodexMarkdownReader.Markdown
 
     public sealed class MarkdownDocument
     {
+        internal bool MayDefineMathMacros;
         public List<Block> Blocks = new List<Block>();
         public Dictionary<string, LinkReference> References = new Dictionary<string, LinkReference>(StringComparer.Ordinal);
         public Dictionary<string, FootnoteDefinition> Footnotes = new Dictionary<string, FootnoteDefinition>(StringComparer.Ordinal);

@@ -3,7 +3,7 @@
   then runs the built-in self-test. No SDK, NuGet or network access is needed.
 
   Usage:  powershell -ExecutionPolicy Bypass -File build.ps1 [-OutputDirectory <dir>] [-SkipTests]
-  Output: dist\CodexMarkdownReader.exe, dist\build-log.txt, dist\selftest-report.txt
+  Output: dist\ModuMarkdown.exe, dist\build-log.txt, dist\selftest-report.txt
 #>
 param(
     [string]$OutputDirectory,
@@ -30,15 +30,15 @@ if (-not (Test-Path -LiteralPath $csc)) {
 $wpf = Join-Path $framework "WPF"
 $assets = Join-Path $root "release-tools"
 $sources = Get-ChildItem -LiteralPath (Join-Path $root "src") -Recurse -Filter *.cs | Sort-Object FullName | ForEach-Object { $_.FullName }
-$exe = Join-Path $dist "CodexMarkdownReader.exe"
+$exe = Join-Path $dist "ModuMarkdown.exe"
 
 # A running copy (or a scanner) may still hold the previous exe. Windows allows renaming a
 # loaded image, so move it aside instead of failing; stale copies are cleaned up next time.
-Get-ChildItem -LiteralPath $dist -Filter "CodexMarkdownReader.old-*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+Get-ChildItem -LiteralPath $dist -Filter "ModuMarkdown.old-*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 if (Test-Path -LiteralPath $exe) {
     try { Remove-Item -LiteralPath $exe -Force -ErrorAction Stop }
     catch {
-        $stale = Join-Path $dist ("CodexMarkdownReader.old-" + (Get-Date -Format "yyyyMMddHHmmss") + ".exe")
+        $stale = Join-Path $dist ("ModuMarkdown.old-" + (Get-Date -Format "yyyyMMddHHmmss") + ".exe")
         try {
             Move-Item -LiteralPath $exe -Destination $stale -Force -ErrorAction Stop
             "Previous exe was in use; moved to $stale" | Out-File -FilePath $log -Append -Encoding utf8
@@ -59,7 +59,7 @@ $arguments = @(
     "/reference:$framework\System.Xaml.dll", "/reference:$framework\System.Core.dll", "/reference:$framework\System.dll",
     "/reference:$framework\System.Xml.dll"
 )
-$icon = Join-Path $assets "CodexMarkdownReader.ico"
+$icon = Join-Path $assets "ModuMarkdown.ico"
 $manifest = Join-Path $assets "app.manifest"
 if (Test-Path -LiteralPath $icon) { $arguments += "/win32icon:$icon" }
 if (Test-Path -LiteralPath $manifest) { $arguments += "/win32manifest:$manifest" }

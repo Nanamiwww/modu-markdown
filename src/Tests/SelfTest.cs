@@ -36,7 +36,7 @@ namespace CodexMarkdownReader.Tests
 
         public static int Run(string reportPath)
         {
-            reportFile = reportPath ?? Path.Combine(Path.GetTempPath(), "CodexMarkdownReader-selftest.txt");
+            reportFile = reportPath ?? Path.Combine(Path.GetTempPath(), "ModuMarkdown-selftest.txt");
             string temp = Path.Combine(Path.GetTempPath(), "mdt-" + Guid.NewGuid().ToString("N").Substring(0, 20));
             Directory.CreateDirectory(temp);
             AppSettings.TestDataDirectory = Path.Combine(temp, "profile");
@@ -963,7 +963,7 @@ namespace CodexMarkdownReader.Tests
             if (String.Equals(mode, "parse", StringComparison.OrdinalIgnoreCase)) return ParseProbe(file);
             if (String.Equals(mode, "math-fuzz", StringComparison.OrdinalIgnoreCase)) return MathFuzzProbe(file);
             if (String.Equals(mode, "gallery", StringComparison.OrdinalIgnoreCase)) return GalleryProbe(file);
-            string temp = Path.Combine(Path.GetTempPath(), "CodexMarkdownReader-probe-" + Guid.NewGuid().ToString("N"));
+            string temp = Path.Combine(Path.GetTempPath(), "ModuMarkdown-probe-" + Guid.NewGuid().ToString("N"));
             try
             {
                 AppSettings.TestDataDirectory = Path.Combine(temp, "profile");

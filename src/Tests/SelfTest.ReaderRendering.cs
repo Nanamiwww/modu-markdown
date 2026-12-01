@@ -11,8 +11,54 @@ namespace CodexMarkdownReader.Tests
 {
     internal static partial class SelfTest
     {
+        private static void CheckPortableAttachments(string temp)
+        {
+            string output = Path.Combine(temp, "portable-output");
+            string author = Path.Combine(output, "PrivateOwner");
+            string source = Path.Combine(author, "PrivateLab");
+            string shared = Path.Combine(author, "shared");
+            Directory.CreateDirectory(shared);
+            Directory.CreateDirectory(Path.Combine(output, "attachments"));
+            string name = "测量 #%.pdf";
+            string encoded = Uri.EscapeDataString(name);
+            string[] labels = new string[] { "a", "b", "c" };
+            foreach (string label in labels) Directory.CreateDirectory(Path.Combine(source, label));
+            string first = Path.Combine(source, "a", name);
+            string second = Path.Combine(source, "b", name);
+            string folder = Path.Combine(source, "c", name);
+            File.WriteAllText(first, "first");
+            File.WriteAllText(second, "second");
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(shared, name), "shared");
+            HtmlExporter exporter = new HtmlExporter(source, null);
+            string markup = "[A](a/" + encoded + "#%E9%A1%B5%202) [B](b/" + encoded + ") [C](c/" + encoded + "/) [again](a/" + encoded + "#other) [up](..)";
+            string html = exporter.Export(MarkdownParser.Parse(markup), "share", output);
+            string portable = "href=\"attachments-2/";
+            string mapping = String.Join("\n", new List<string>(exporter.Attachments).ToArray());
+            Check("导出在源目录的上层时不会公开 Markdown 中未写出的用户名、私有文件夹或父级路径",
+                html.Contains(portable + encoded + "#%E9%A1%B5%202\"") && !html.Contains("PrivateOwner") &&
+                !html.Contains("PrivateLab") && !html.Contains("../") && !html.Contains("file:///") &&
+                !html.Contains(Path.GetPathRoot(output)));
+            Check("同名文件和同名目录的目标不同，同一文件的片段共用目标，映射只在本机清单中",
+                html.Contains(portable + Uri.EscapeDataString("测量 #%-2.pdf") + "\"") &&
+                html.Contains(portable + Uri.EscapeDataString(name + "-2") + "/\"") &&
+                html.Contains(portable + encoded + "#other\"") && html.Contains(portable + "folder/\"") &&
+                exporter.AttachmentCount == 4 && mapping.Contains(first) && mapping.Contains(second) && mapping.Contains(folder));
+            html = exporter.Export(MarkdownParser.Parse("[same](a/" + encoded + "#test)"), "nearby", source);
+            Check("附件已在导出目录内时直接使用原有相对路径和片段",
+                html.Contains("href=\"a/" + encoded + "#test\"") &&
+                File.Exists(new Uri(LinkPolicy.CreateLocalFileUri(Path.Combine(source, "index.html")), "a/" + encoded).LocalPath));
+            html = exporter.Export(MarkdownParser.Parse("[sibling](../shared/" + encoded + ")"), "shared", author);
+            Check("Markdown 显式写出的子目录在导出树中保留，链接不含上级目录跳转",
+                html.Contains("href=\"shared/" + encoded + "\"") && !html.Contains("../"));
+            html = exporter.Export(MarkdownParser.Parse("[absolute](" + LinkPolicy.CreateLocalFileUri(first).AbsoluteUri + ")"), "absolute", output);
+            Check("绝对附件 URI 仅生成可移植文件名", html.Contains(portable + encoded + "\"") &&
+                !html.Contains("PrivateOwner") && !html.Contains("file:///"));
+        }
+
         private static void ReaderRenderingChecks(string temp)
         {
+            ExportPrivacyChecks(temp);
             string source = Path.Combine(temp, "manuscript");
             string assets = Path.Combine(source, "assets");
             string output = Path.Combine(temp, "exports");
@@ -55,17 +101,19 @@ namespace CodexMarkdownReader.Tests
             Check("HTML 脚注引用 id 唯一并分别提供返回链接",
                 html.Contains("id=\"fnref-1\"") && html.Contains("id=\"fnref-1-2\"") &&
                 html.Contains("href=\"#fnref-1\"") && html.Contains("href=\"#fnref-1-2\""));
-            string relative = "../manuscript/assets/data%20%23%25.csv";
-            Check("附件链接基于 HTML 所在目录，并保留空格、百分号、井号和片段",
-                html.Contains("href=\"" + relative + "#row%202\"") && !html.Contains("file:///"));
+            string relative = "attachments/data%20%23%25.csv";
+            Check("导出到另一目录的附件使用可移植名称，保留空格、百分号、井号和片段",
+                html.Contains("href=\"" + relative + "#row%202\"") && !html.Contains("file:///") &&
+                !html.Contains("../") && !html.Contains("manuscript"));
             Check("附件清单去重并排除已内嵌图片，导出提示说明需一起发送",
                 exporter.EmbeddedImageCount == 1 && exporter.AttachmentCount == 1 &&
-                new List<string>(exporter.Attachments).Contains("../manuscript/assets/data #%.csv") &&
+                String.Join("", new List<string>(exporter.Attachments).ToArray()).Contains(Path.Combine(assets, "data #%.csv")) &&
                 MainWindow.ExportSummary("report.html", exporter).Contains("1 个本地附件"));
             string otherDrive = Path.GetPathRoot(source).StartsWith("Z:", StringComparison.OrdinalIgnoreCase) ? @"Y:\exports" : @"Z:\exports";
             html = exporter.Export(document, "cross drive", otherDrive);
-            Check("导出到其他卷时给出可复制的相对附件布局", html.Contains("href=\"assets/data%20%23%25.csv#row%202\"") &&
-                !html.Contains("file:///") && String.Join("", new List<string>(exporter.Attachments).ToArray()).Contains("请从"));
+            Check("导出到其他卷时使用相同的可迁移链接，本机清单提供实际来源", html.Contains("href=\"" + relative + "#row%202\"") &&
+                !html.Contains("file:///") && String.Join("", new List<string>(exporter.Attachments).ToArray()).Contains(Path.Combine(assets, "data #%.csv")));
+            CheckPortableAttachments(temp);
             html = exporter.Export(MarkdownParser.Parse("[网络共享](file://server/share/a.pdf)"), "links", output);
             Check("拒绝的共享路径不会出现在导出链接或附件清单中", !html.Contains("server/share") && exporter.AttachmentCount == 0);
             Check("围栏移除缩进时只展开被部分占用的 Tab", Blocks("  ```\n\t\tvalue\n  ```")[0].RawText == "  \tvalue");

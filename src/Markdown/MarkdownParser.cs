@@ -84,6 +84,7 @@ namespace CodexMarkdownReader.Markdown
         {
             MarkdownDocument document = new MarkdownDocument();
             string normalized = (markdown ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
+            document.MayDefineMathMacros = TexSource.MayDefineMacros(normalized);
             if (normalized.Length > 0 && normalized[0] == '﻿') normalized = normalized.Substring(1);
             string[] raw = normalized.Split('\n');
             List<SourceLine> lines = new List<SourceLine>(raw.Length);
@@ -312,48 +313,31 @@ namespace CodexMarkdownReader.Markdown
             string first = lines[index].Text.TrimStart();
             string opener = first.StartsWith("$$", StringComparison.Ordinal) ? "$$" : "\\[";
             string closer = opener == "$$" ? "$$" : "\\]";
-            StringBuilder formula = new StringBuilder();
-            string remainder = first.Substring(opener.Length);
-            int next = index + 1;
-            bool closed = TryAppendUntilMathCloser(formula, remainder, closer);
-            // A previous search already showed that no line from here on closes this kind of block.
+            if (opener == "$$" && first.Substring(2).Trim().Length == 0 &&
+                index + 1 < lines.Count && TextUtil.IsBlank(lines[index + 1].Text)) return index;
             ScanMemo memo = MemoFor(lines);
-            if (!closed && next >= (opener == "$$" ? memo.NoDollarCloser : memo.NoBracketCloser)) return index;
-            bool hasContent = remainder.Trim().Length > 0;
-            while (!closed && next < lines.Count)
+            if (index >= (opener == "$$" ? memo.NoDollarCloser : memo.NoBracketCloser)) return index;
+            memo.PrepareMath(lines);
+            int start = memo.LineStarts[index] + lines[index].Text.Length - first.Length + 2;
+            int reusableFrom;
+            int close = TexSource.FindBlockClose(memo.MathText, start, closer, out reusableFrom);
+            if (close < 0)
             {
-                bool blank = TextUtil.IsBlank(lines[next].Text);
-                if (blank && opener == "$$" && !hasContent) break;
-                if (!blank) hasContent = true;
-                if (formula.Length > 0) formula.Append('\n');
-                closed = TryAppendUntilMathCloser(formula, lines[next].Text, closer);
-                next++;
-            }
-            if (!closed)
-            {
-                if (next >= lines.Count)
-                {
-                    if (opener == "$$") memo.NoDollarCloser = Math.Min(memo.NoDollarCloser, index + 1);
-                    else memo.NoBracketCloser = Math.Min(memo.NoBracketCloser, index + 1);
-                }
+                int next = Array.BinarySearch(memo.LineStarts, reusableFrom);
+                next = Math.Max(index + 1, next < 0 ? ~next : next);
+                if (opener == "$$") memo.NoDollarCloser = Math.Min(memo.NoDollarCloser, next);
+                else memo.NoBracketCloser = Math.Min(memo.NoBracketCloser, next);
                 return index;
             }
-            string source = formula.ToString().Trim();
+            string source = memo.MathText.Substring(start, close - start).Trim();
             if (source.Length == 0) return index;
+            int last = Array.BinarySearch(memo.LineStarts, close);
+            if (last < 0) last = ~last - 1;
             Block block = new Block(BlockKind.MathBlock, numbers[index]);
-            block.SourceEndLine = numbers[next - 1];
+            block.SourceEndLine = numbers[last];
             block.RawText = source;
             result.Add(block);
-            return next;
-        }
-
-        private static bool TryAppendUntilMathCloser(StringBuilder target, string value, string closer)
-        {
-            int close = FindUnescaped(value, closer, 0);
-            if (close < 0) { target.Append(value); return false; }
-            if (value.Substring(close + closer.Length).Trim().Length != 0) { target.Append(value); return false; }
-            target.Append(value.Substring(0, close));
-            return true;
+            return last + 1;
         }
 
         internal static int FindUnescaped(string value, string token, int start)
@@ -401,6 +385,23 @@ namespace CodexMarkdownReader.Markdown
             public int NoBracketCloser = Int32.MaxValue;
             /// <summary>For each line: the first line at or after it that contains "-->" / that is blank (-1: none).</summary>
             public int[] NextCommentClose, NextBlank;
+
+            public string MathText;
+            public int[] LineStarts;
+
+            public void PrepareMath(List<SourceLine> lines)
+            {
+                if (MathText != null) return;
+                var text = new StringBuilder();
+                LineStarts = new int[lines.Count];
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    if (i > 0) text.Append('\n');
+                    LineStarts[i] = text.Length;
+                    text.Append(lines[i].Text);
+                }
+                MathText = text.ToString();
+            }
 
             public void PrepareComments(List<SourceLine> lines)
             {

@@ -2,16 +2,16 @@
 
 轻量、离线、免安装的 Windows Markdown 阅读与编辑器。专注阅读，也能一边编辑，一边查看公式、代码和图文的排版效果。
 
-**[下载 v2.1 便携版](https://github.com/Nanamiwww/modu-markdown/releases/download/v2.1/ModuMarkdown-2.1-win.zip)** · [发布说明](https://github.com/Nanamiwww/modu-markdown/releases/tag/v2.1) · [使用说明](使用说明.md) · [问题反馈](https://github.com/Nanamiwww/modu-markdown/issues)
+**[下载 v2.2 便携版](https://github.com/Nanamiwww/modu-markdown/releases/download/v2.2/ModuMarkdown-2.2-win.zip)** · [发布说明](https://github.com/Nanamiwww/modu-markdown/releases/tag/v2.2) · [使用说明](使用说明.md) · [问题反馈](https://github.com/Nanamiwww/modu-markdown/issues)
 
 Windows 10 / 11 · .NET Framework 4.8 · 中文界面 · 源码与构建脚本已提供
 
 <p align="center"><img src="docs/screenshot-light.png" alt="墨读 Markdown 浅色主题：大纲导航、阅读预览与科研公式" width="960"></p>
 <p align="center"><sub>浅色主题 · 阅读与科研公式 · 点击图片查看清晰原图</sub></p>
 
-## 2.2 预览版
+## 2.2 更新
 
-当前源码可构建 2.2 预览版。重新打开文档时可回到上次阅读的章节；长文查找支持逐项访问全部命中。版本还改进了保存冲突检查、连续输入时的草稿保护、科研公式和附件导出。上方的下载链接提供已发布的 v2.1 便携版。
+重新打开文档时可回到上次阅读的章节。长文查找支持逐项访问全部命中。保存冲突检查、连续输入时的草稿保护、科研公式和 HTML 导出均有改进。便携版的程序文件名为 `ModuMarkdown.exe`，升级后仍可使用已有设置和草稿。
 
 ## 2.1 更新
 
@@ -28,7 +28,7 @@ Windows 10 / 11 · .NET Framework 4.8 · 中文界面 · 源码与构建脚本�
 - **Markdown 排版**：表格、嵌套列表、任务列表、脚注、GitHub 提示块、带复制按钮的代码块和正文上下标。
 - **主题选择**：浅色、深色、跟随系统及 Windows 高对比度。
 - **文件与草稿**：保留原文件编码和换行方式；外部改动自动刷新或提示冲突；支持自动草稿与异常退出后的恢复。
-- **导出与分享**：导出单文件 HTML，本地图片和公式内嵌；通过 Windows 打印对话框打印或导出 PDF。
+- **导出与分享**：导出 HTML 时，受支持的本地图片会去除隐含元数据后内嵌；公式可随页显示，其他本地附件列入单独清单。可通过 Windows 打印对话框打印或导出 PDF。
 
 ## 面向科研文档的公式支持
 
@@ -47,8 +47,8 @@ Windows 10 / 11 · .NET Framework 4.8 · 中文界面 · 源码与构建脚本�
 
 ## 开始使用
 
-1. 下载 **[ModuMarkdown-2.1-win.zip](https://github.com/Nanamiwww/modu-markdown/releases/download/v2.1/ModuMarkdown-2.1-win.zip)**，完整解压。
-2. 双击 `CodexMarkdownReader.exe` 启动。
+1. 下载 **[ModuMarkdown-2.2-win.zip](https://github.com/Nanamiwww/modu-markdown/releases/download/v2.2/ModuMarkdown-2.2-win.zip)**，完整解压。
+2. 双击 `ModuMarkdown.exe` 启动。
 3. 打开或拖入 `.md` 文件；也可以先阅读随包的 `示例文档.md` 和 `科研公式示例.md`。
 
 需要 **Windows 10 / 11 和 .NET Framework 4.8**。便携包不包含 .NET 运行时，使用前需确认系统已安装或启用相应版本。程序无需安装，可复制整个文件夹迁移。
@@ -59,11 +59,7 @@ Windows 10 / 11 · .NET Framework 4.8 · 中文界面 · 源码与构建脚本�
 
 ## 文件校验
 
-[SHA256SUMS.txt](https://github.com/Nanamiwww/modu-markdown/releases/download/v2.1/SHA256SUMS.txt) 可用于核对下载文件。v2.1 Windows 便携包的 SHA-256 为：
-
-```text
-AFA9E31989F61E7FDD209DFC10073FC15172F56B2450BBEA0CDE326CD93E984E
-```
+下载同一发布页中的 [SHA256SUMS.txt](https://github.com/Nanamiwww/modu-markdown/releases/download/v2.2/SHA256SUMS.txt)，将其中的值与 PowerShell 命令 `Get-FileHash .\ModuMarkdown-2.2-win.zip` 的结果比对。
 
 ## 从源码构建
 
@@ -75,7 +71,7 @@ AFA9E31989F61E7FDD209DFC10073FC15172F56B2450BBEA0CDE326CD93E984E
 powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1
 ```
 
-输出位于 `dist/`：`CodexMarkdownReader.exe`、`build-log.txt` 和逐项列出的 `selftest-report.txt`。本次发布准备中，源码构建和随包程序分别运行内置自检，均为 **351 项通过、0 项失败**。
+输出位于 `dist/`，包含 `ModuMarkdown.exe`、构建日志和逐项列出的 `selftest-report.txt`。发布流程还会解压生成的便携包，重新运行其中程序的完整自检。
 
 <details>
 <summary><b>项目结构与发布方法</b></summary>
@@ -94,7 +90,7 @@ samples/        手动检查排版的示例
 docs/           软件截图
 ```
 
-发布新版本时，在 `src/App/Program.cs` 更新版本号，在 `CHANGELOG.md` 记录改动；构建并确认自检通过后，将程序、`使用说明.md` 和 `release-tools/package/` 中的内容一起打包，作为对应标签的 Release 附件上传。
+运行 `release-tools/package.ps1` 可生成便携包和 SHA-256 校验文件。准备发布时更新版本号和更新记录，并将通过检查的改动以 `[release] ` 开头的提交标题合入 main。工作流会测试实际 ZIP，核对 GitHub 附件摘要，再公开对应版本。
 
 </details>
 

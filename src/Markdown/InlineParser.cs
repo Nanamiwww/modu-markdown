@@ -66,7 +66,7 @@ namespace CodexMarkdownReader.Markdown
                             if (i + 1 < n && s[i + 1] == '(' && TryReadInlineMath(s, i, out math, out mathLength))
                             {
                                 Flush(nodes, plain);
-                                Inline node = new Inline(InlineKind.Math); node.Text = math; nodes.Add(node);
+                                nodes.Add(MakeMath(math));
                                 i += mathLength; continue;
                             }
                             if (i + 1 < n && s[i + 1] == '\n') { FlushHardBreak(nodes, plain); i += 2; continue; }
@@ -90,7 +90,7 @@ namespace CodexMarkdownReader.Markdown
                             if (TryReadInlineMath(s, i, out math, out mathLength))
                             {
                                 Flush(nodes, plain);
-                                Inline node = new Inline(InlineKind.Math); node.Text = math; nodes.Add(node);
+                                nodes.Add(MakeMath(math));
                                 i += mathLength; continue;
                             }
                             plain.Append(c); i++; continue;
@@ -895,6 +895,15 @@ namespace CodexMarkdownReader.Markdown
 
         // ------------------------------------------------------------------ math
 
+        private Inline MakeMath(string math)
+        {
+            Inline node = new Inline(InlineKind.Math);
+            node.Text = math;
+            if (math.IndexOf('%') >= 0)
+                node.MathLabel = TexSource.ForSharing(math, document.MayDefineMathMacros) ?? "公式";
+            return node;
+        }
+
         private bool TryReadInlineMath(string value, int start, out string expression, out int consumed)
         {
             expression = null; consumed = 0;
@@ -938,82 +947,15 @@ namespace CodexMarkdownReader.Markdown
                 {
                     if (!dollar && value[p] == ')') return start;
                     int name = p;
-                    while (p < value.Length && IsTexLetter(value[p])) p++;
+                    while (p < value.Length && TexSource.IsLetter(value[p])) p++;
                     if (p == name) p++;  // Escaped percent, backslash, or brace.
-                    else p = SkipLiteralPercentArguments(value, name, p);
+                    else p = TexSource.SkipArguments(value, name, p, null);
                 }
                 else if (dollar && c == '$' && IsDollarCloser(value, from, start)) return start;
                 else if (c == '\n' && p < value.Length && value[p] == '\n') return -1;
                 scanBudget -= p - start;
             }
             return -1;
-        }
-
-        private static bool IsTexLetter(char c)
-        {
-            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-        }
-
-        // Commands whose last argument is read literally by the formula engine.
-        // Skip the entire argument, including percent signs and delimiter-looking text.
-        private static int SkipLiteralPercentArguments(string s, int name, int p)
-        {
-            int count;
-            switch (s.Substring(name, p - name))
-            {
-                case "ce": case "pu": case "url": case "href": case "class": case "cssId":
-                case "style": case "require": case "si": case "unit": count = 1; break;
-                case "SI": case "qty": case "SIlist": case "qtylist": count = 2; break;
-                case "SIrange": case "qtyrange": count = 3; break;
-                default: return p;
-            }
-            for (int arg = 1; arg <= count; arg++)
-            {
-                while (p < s.Length)
-                {
-                    if (Char.IsWhiteSpace(s[p])) { p++; continue; }
-                    if (s[p] == '%')
-                    {
-                        int newline = s.IndexOf('\n', p + 1);
-                        p = newline < 0 ? s.Length : newline;
-                        continue;
-                    }
-                    if (s[p] == '[') { p = SkipTexGroup(s, p, false); continue; }
-                    break;
-                }
-                if (p >= s.Length || s[p] == '$') return p;
-                if (s[p] == '{') p = SkipTexGroup(s, p, arg == count);
-                else if (s[p] == '\\')
-                {
-                    if (++p >= s.Length || s[p] == ')') return p - 1;
-                    if (IsTexLetter(s[p])) while (p < s.Length && IsTexLetter(s[p])) p++;
-                    else p++;
-                }
-                else p++;  // A single TeX token may replace a braced argument.
-            }
-            return p;
-        }
-
-        private static int SkipTexGroup(string s, int open, bool literal)
-        {
-            bool bracket = s[open] == '[';
-            int depth = bracket ? 0 : 1;
-            int p = open + 1;
-            while (p < s.Length)
-            {
-                char c = s[p++];
-                if (c == '\\' && p < s.Length) { p++; continue; }
-                if (!literal && c == '%')
-                {
-                    int newline = s.IndexOf('\n', p);
-                    p = newline < 0 ? s.Length : newline;
-                    continue;
-                }
-                if (c == '{') depth++;
-                else if (c == '}') { depth--; if (!bracket && depth == 0) break; }
-                else if (bracket && c == ']' && depth == 0) break;
-            }
-            return p;
         }
 
         private static bool IsDollarCloser(string value, int from, int end)

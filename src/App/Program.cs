@@ -13,12 +13,12 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("墨读 Markdown")]
 [assembly: AssemblyDescription("简洁、离线、可携带的原生 Windows Markdown 阅读器")]
-[assembly: AssemblyCompany("Codex")]
+[assembly: AssemblyCompany("墨读 Markdown")]
 [assembly: AssemblyProduct("墨读 Markdown")]
 [assembly: AssemblyCopyright("Copyright © 2026")]
 [assembly: AssemblyVersion("2.2.0.0")]
-[assembly: AssemblyFileVersion("2.2.0.1")]
-[assembly: AssemblyInformationalVersion("2.2-preview.1")]
+[assembly: AssemblyFileVersion("2.2.0.2")]
+[assembly: AssemblyInformationalVersion("2.2")]
 [assembly: ComVisible(false)]
 
 namespace CodexMarkdownReader
@@ -76,19 +76,37 @@ namespace CodexMarkdownReader
                 if (main != null) main.EmergencySaveDraft();
             }
             ThemedDialog.Inform(null, "出现了意外错误",
-                "墨读已自动保存未保存的内容，可以继续使用。如果问题反复出现，请把下面这个文件发给开发者：\n" + CrashLogPath + "\n\n" + e.Exception.Message,
+                "墨读已尝试保存草稿。技术摘要已写入本机，可先查看，再决定是否发送给开发者：\n" + CrashLogPath + "\n\n" + e.Exception.Message,
                 DialogIcon.Warning);
             e.Handled = true;
         }
 
-        public static string CrashLogPath { get { return Path.Combine(AppSettings.DataDirectory, "crash.log"); } }
+        public static string CrashLogPath { get { return Path.Combine(AppSettings.DataDirectory, "diagnostics.log"); } }
+
+        internal static string DiagnosticSummary(Exception error)
+        {
+            StringBuilder summary = new StringBuilder();
+            for (int level = 0; error != null && level < 4; level++, error = error.InnerException)
+            {
+                summary.AppendLine(error.GetType().FullName);
+                var frames = new System.Diagnostics.StackTrace(error, false).GetFrames();
+                if (frames == null) continue;
+                for (int i = 0; i < Math.Min(frames.Length, 30); i++)
+                {
+                    MethodBase method = frames[i].GetMethod();
+                    if (method != null && method.DeclaringType != null)
+                        summary.Append("  ").Append(method.DeclaringType.FullName).Append('.').AppendLine(method.Name);
+                }
+            }
+            return summary.ToString();
+        }
 
         private static void WriteCrashLog(Exception ex)
         {
             try
             {
                 Directory.CreateDirectory(AppSettings.DataDirectory);
-                File.AppendAllText(CrashLogPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  v" + ReaderApp.Version + "\r\n" + ex + "\r\n\r\n", Encoding.UTF8);
+                File.AppendAllText(CrashLogPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  v" + ReaderApp.Version + "\r\n" + DiagnosticSummary(ex) + "\r\n", Encoding.UTF8);
             }
             catch { }
         }
@@ -100,7 +118,7 @@ namespace CodexMarkdownReader
         public static AppSettings Settings { get; private set; }
         public static Palette Palette { get; private set; }
         public static ImageCache Images { get; private set; }
-        public static string Version { get { return "2.2-preview.1"; } }
+        public static string Version { get { return "2.2"; } }
 
         public static void Initialize(Application app)
         {
