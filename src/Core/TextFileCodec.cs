@@ -1,5 +1,7 @@
 using System;
+using System.ComponentModel;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -257,11 +259,17 @@ namespace CodexMarkdownReader.Core
         /// <summary>Writes through a temporary file in the same folder, then swaps it in.</summary>
         public static void WriteAtomic(string path, byte[] bytes)
         {
+            WriteAtomic(path, bytes, true);
+        }
+
+        internal static void WriteAtomic(string path, byte[] bytes, bool retainOnReplaceFailure)
+        {
             string full = Path.GetFullPath(path);
             string directory = Path.GetDirectoryName(full);
             if (String.IsNullOrEmpty(directory)) directory = Environment.CurrentDirectory;
             Directory.CreateDirectory(directory);
             string temporary = Path.Combine(directory, "." + Path.GetFileName(full) + "." + Guid.NewGuid().ToString("N") + ".tmp");
+            bool keepTemporary = false;
             try
             {
                 using (FileStream stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -269,16 +277,69 @@ namespace CodexMarkdownReader.Core
                     stream.Write(bytes, 0, bytes.Length);
                     stream.Flush(true);
                 }
-                if (File.Exists(full))
+                try
                 {
-                    try { File.Replace(temporary, full, null, true); }
-                    catch (PlatformNotSupportedException) { File.Copy(temporary, full, true); }
-                    catch (IOException) { File.Copy(temporary, full, true); }
-                    catch (UnauthorizedAccessException) { File.Copy(temporary, full, true); }
+                    if (File.Exists(full)) ReplaceFromSameDirectory(temporary, full);
+                    else File.Move(temporary, full);
                 }
-                else File.Move(temporary, full);
+                catch (Exception ex)
+                {
+                    if (!retainOnReplaceFailure || !File.Exists(temporary)) throw;
+                    keepTemporary = true;
+                    throw new IOException("无法安全写入目标文件。可以重试或另存为。本次编辑的完整副本已保留在：" +
+                        Environment.NewLine + temporary + Environment.NewLine + ex.Message, ex);
+                }
             }
-            finally { try { if (File.Exists(temporary)) File.Delete(temporary); } catch { } }
+            finally { try { if (!keepTemporary && File.Exists(temporary)) File.Delete(temporary); } catch { } }
+        }
+
+        internal static void ReplaceFromSameDirectory(string temporary, string target)
+        {
+            // ReplaceFile can move the original away before reporting failure. Giving it a backup
+            // name keeps that version recoverable even in the middle of the replacement.
+            string backup = Path.Combine(Path.GetDirectoryName(temporary), ".modu-" + Guid.NewGuid().ToString("N") + ".bak");
+            try
+            {
+                try { File.Replace(temporary, target, backup, true); }
+                catch (PlatformNotSupportedException) { RenameOverExisting(temporary, target); }
+                catch (IOException ex)
+                {
+                    int error = ex.HResult & 0xffff;
+                    // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_CALL_NOT_IMPLEMENTED.
+                    if (error != 1 && error != 50 && error != 120) throw;
+                    RenameOverExisting(temporary, target);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!File.Exists(backup)) throw;
+                if (!File.Exists(target))
+                {
+                    try { File.Move(backup, target); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+                if (File.Exists(backup))
+                    throw new IOException("替换前的原文件已保留在：" + Environment.NewLine + backup + Environment.NewLine + ex.Message, ex);
+                throw;
+            }
+            try { if (File.Exists(backup)) File.Delete(backup); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern bool MoveFileExW(string source, string destination, uint flags);
+
+        internal static void RenameOverExisting(string temporary, string target)
+        {
+            const uint replaceExisting = 1, writeThrough = 8;
+            // Both paths are in the same directory. Never enable MOVEFILE_COPY_ALLOWED.
+            if (!MoveFileExW(temporary, target, replaceExisting | writeThrough))
+            {
+                Win32Exception error = new Win32Exception(Marshal.GetLastWin32Error());
+                throw new IOException(error.Message, error);
+            }
         }
     }
 }

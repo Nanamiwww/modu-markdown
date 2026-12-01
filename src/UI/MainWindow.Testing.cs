@@ -13,6 +13,7 @@ namespace CodexMarkdownReader.UI
         internal bool InfoBarVisibleForTest { get { return infoBar.Visibility == Visibility.Visible; } }
         internal string DraftPathForTest { get { return draftSession.DraftPath; } }
         internal bool IsDirtyForTest { get { return IsDirty; } }
+        internal System.Windows.Threading.DispatcherTimer DraftDeadlineForTest { get { return draftDeadlineTimer; } }
 
         internal bool LoadFileForTest(string path) { return LoadFile(path, 0, null, null); }
         internal bool SaveForTest() { return SaveDocument(false); }
@@ -22,6 +23,18 @@ namespace CodexMarkdownReader.UI
         internal void RestoreDraftForTest(DraftInfo draft) { RestoreDraft(draft); }
         internal void CheckDiskStateForTest() { CheckDiskState(); }
         internal void RenderForTest() { RenderNow(false); }
+        internal void ShowFindForTest(string query) { OpenFindBar(); findBox.Text = query; }
+        internal void SetFindTextForTest(string query) { findBox.Text = query; }
+        internal void StepFindForTest(int direction) { StepFind(direction); }
+        internal void CloseFindForTest() { CloseFindBar(); }
+        internal string FindCountForTest { get { return findCount.Text; } }
+        internal System.Windows.Documents.FlowDocument PreviewDocumentForTest { get { return preview.Document; } }
+        internal System.Windows.Media.DrawingGroup FindHighlightDrawingForTest()
+        {
+            System.Windows.Media.DrawingGroup highlights = new System.Windows.Media.DrawingGroup();
+            using (System.Windows.Media.DrawingContext drawing = highlights.Open()) PaintFindMatches(drawing);
+            return highlights;
+        }
         internal TextFormat FormatForTest { get { return format; } }
         internal void ReopenWithEncodingForTest(int codePage) { ReopenWithEncoding(codePage); }
         internal void ReloadForTest() { ReloadFromDisk(); }

@@ -16,9 +16,9 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Codex")]
 [assembly: AssemblyProduct("墨读 Markdown")]
 [assembly: AssemblyCopyright("Copyright © 2026")]
-[assembly: AssemblyVersion("2.1.0.0")]
-[assembly: AssemblyFileVersion("2.1.0.0")]
-[assembly: AssemblyInformationalVersion("2.1")]
+[assembly: AssemblyVersion("2.2.0.0")]
+[assembly: AssemblyFileVersion("2.2.0.1")]
+[assembly: AssemblyInformationalVersion("2.2-preview.1")]
 [assembly: ComVisible(false)]
 
 namespace CodexMarkdownReader
@@ -100,7 +100,7 @@ namespace CodexMarkdownReader
         public static AppSettings Settings { get; private set; }
         public static Palette Palette { get; private set; }
         public static ImageCache Images { get; private set; }
-        public static string Version { get { return "2.1"; } }
+        public static string Version { get { return "2.2-preview.1"; } }
 
         public static void Initialize(Application app)
         {
@@ -174,8 +174,13 @@ namespace CodexMarkdownReader
 
         public static void OpenInNewWindow(string path, DraftInfo draft)
         {
+            OpenInNewWindow(path, draft, null);
+        }
+
+        internal static void OpenInNewWindow(string path, DraftInfo draft, string fragment)
+        {
             MainWindow window;
-            try { window = new MainWindow(path, draft, false); }
+            try { window = new MainWindow(path, draft, false, fragment); }
             catch (Exception ex)
             {
                 ThemedDialog.Inform(null, "无法打开新窗口", ex.Message, DialogIcon.Warning);

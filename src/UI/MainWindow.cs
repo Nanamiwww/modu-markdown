@@ -73,6 +73,7 @@ namespace CodexMarkdownReader.UI
         // Timers
         private readonly DispatcherTimer renderTimer;
         private readonly DispatcherTimer draftTimer;
+        private readonly DispatcherTimer draftDeadlineTimer;
         private readonly DispatcherTimer metricsTimer;
         private readonly DispatcherTimer scrollSpyTimer;
         private readonly DispatcherTimer statusTimer;
@@ -81,6 +82,9 @@ namespace CodexMarkdownReader.UI
         private bool constructed;
 
         public MainWindow(string startupFile, DraftInfo recoveredDraft, bool primary)
+            : this(startupFile, recoveredDraft, primary, null) { }
+
+        internal MainWindow(string startupFile, DraftInfo recoveredDraft, bool primary, string startupFragment)
         {
             settings = ReaderApp.Settings;
             isPrimaryWindow = primary;
@@ -117,7 +121,10 @@ namespace CodexMarkdownReader.UI
             renderTimer.Tick += delegate { renderTimer.Stop(); RenderNow(true); };
             draftTimer = new DispatcherTimer(DispatcherPriority.Background);
             draftTimer.Interval = TimeSpan.FromMilliseconds(800);
-            draftTimer.Tick += delegate { draftTimer.Stop(); SaveDraftIfDirty(); };
+            draftTimer.Tick += delegate { SaveDraftIfDirty(); };
+            draftDeadlineTimer = new DispatcherTimer(DispatcherPriority.Background);
+            draftDeadlineTimer.Interval = TimeSpan.FromSeconds(10);
+            draftDeadlineTimer.Tick += delegate { SaveDraftIfDirty(); };
             metricsTimer = new DispatcherTimer(DispatcherPriority.Background);
             metricsTimer.Interval = TimeSpan.FromMilliseconds(250);
             metricsTimer.Tick += delegate { metricsTimer.Stop(); UpdateWordCount(); };
@@ -157,7 +164,7 @@ namespace CodexMarkdownReader.UI
             AddHandler(DragDrop.PreviewDropEvent, new DragEventHandler(WindowPreviewDrop), true);
 
             RestoreGeometry(primary);
-            LoadInitialDocument(startupFile, recoveredDraft);
+            LoadInitialDocument(startupFile, recoveredDraft, startupFragment);
             constructed = true;
             }
             catch
@@ -645,7 +652,7 @@ namespace CodexMarkdownReader.UI
             {
                 if (settings.RecentFiles.Count == 0) return;
                 if (ThemedDialog.Show(this, "清空最近文件列表？", "只会清空列表，不会删除任何文件。", DialogIcon.Question, new string[] { "清空", "取消" }, 1, 1) != 0) return;
-                settings.RecentFiles.Clear();
+                settings.ClearRecent();
                 settings.Save();
                 ReaderApp.NotifyRecentChanged();
             };

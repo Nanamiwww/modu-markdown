@@ -32,6 +32,7 @@ namespace CodexMarkdownReader.UI
             viewMode = mode;
             settings.View = mode;
             ApplyViewMode(true);
+            RefreshFindForView();
             settings.Save();
             SetStatus(mode == ViewMode.Preview ? "阅读模式：只显示预览" : mode == ViewMode.Source ? "源码模式：只显示 Markdown" : "分栏模式：源码与预览并排", true);
         }
@@ -329,6 +330,7 @@ namespace CodexMarkdownReader.UI
         private void SourceScrollChanged(object sender, ScrollChangedEventArgs e)
         {
             if (e.VerticalChange == 0 && e.ExtentHeightChange == 0 && e.ViewportHeightChange == 0) return;
+            NoteReadingScroll(true, e);
             SyncScroll(sourceScroll, previewScroll);
             if (viewMode == ViewMode.Source) { scrollSpyTimer.Stop(); scrollSpyTimer.Start(); }
         }
@@ -336,6 +338,7 @@ namespace CodexMarkdownReader.UI
         private void PreviewScrollChanged(object sender, ScrollChangedEventArgs e)
         {
             if (e.VerticalChange == 0 && e.ExtentHeightChange == 0 && e.ViewportHeightChange == 0) return;
+            NoteReadingScroll(false, e);
             SyncScroll(previewScroll, sourceScroll);
             scrollSpyTimer.Stop();
             scrollSpyTimer.Start();

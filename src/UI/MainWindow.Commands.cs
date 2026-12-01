@@ -397,11 +397,15 @@ namespace CodexMarkdownReader.UI
             {
                 Cursor = Cursors.Wait;
                 HtmlExporter exporter = new HtmlExporter(String.IsNullOrEmpty(currentPath) ? null : Path.GetDirectoryName(currentPath), MathImageRenderer.Render);
-                string html = exporter.Export(markdown, DocumentTitle(markdown));
+                string html = exporter.Export(markdown, DocumentTitle(markdown), Path.GetDirectoryName(target));
                 File.WriteAllText(target, html, new UTF8Encoding(false));
-                ShowInfoBar(exporter.RemoteImageCount + exporter.MissingImageCount > 0 ? DialogIcon.Warning : DialogIcon.Info, ExportSummary(target, exporter),
-                    new InfoAction("打开", delegate { try { Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true }); } catch { } HideInfoBar(); }),
-                    new InfoAction("在资源管理器中显示", delegate { RevealInExplorer(target); HideInfoBar(); }));
+                List<InfoAction> actions = new List<InfoAction>();
+                if (exporter.AttachmentCount > 0)
+                    actions.Add(new InfoAction("附件清单", delegate { ShowExportAttachments(exporter); }));
+                actions.Add(new InfoAction("打开", delegate { try { Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true }); } catch { } HideInfoBar(); }));
+                actions.Add(new InfoAction("在资源管理器中显示", delegate { RevealInExplorer(target); HideInfoBar(); }));
+                ShowInfoBar(exporter.RemoteImageCount + exporter.MissingImageCount > 0 ? DialogIcon.Warning : DialogIcon.Info,
+                    ExportSummary(target, exporter), actions.ToArray());
             }
             catch (Exception ex)
             {
@@ -410,13 +414,27 @@ namespace CodexMarkdownReader.UI
             finally { Cursor = null; }
         }
 
+        private void ShowExportAttachments(HtmlExporter exporter)
+        {
+            TextBox paths = new TextBox();
+            paths.IsReadOnly = true;
+            paths.MaxHeight = 260;
+            paths.TextWrapping = TextWrapping.Wrap;
+            paths.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            paths.Text = String.Join(Environment.NewLine, new List<string>(exporter.Attachments).ToArray());
+            new ThemedDialog(this, "附件清单", "发送 HTML 时一并提供以下文件或目录",
+                "清单中的相对路径以导出的 HTML 所在目录为准，发送时请保留目录结构。", null, DialogIcon.Info,
+                new string[] { "关闭" }, 0, 0, null, paths).ShowDialog();
+        }
+
         /// <summary>Says exactly what ended up in the exported file, so "send it on its own" is only promised when it is true.</summary>
         internal static string ExportSummary(string target, HtmlExporter exporter)
         {
             string name = Path.GetFileName(target);
             int remote = exporter.RemoteImageCount, missing = exporter.MissingImageCount;
-            if (remote == 0 && missing == 0) return "已导出 HTML：" + name + "（本地图片和公式已内嵌，可单独发送）";
+            if (remote == 0 && missing == 0 && exporter.AttachmentCount == 0) return "已导出 HTML：" + name + "（本地图片和公式已内嵌，可单独发送）";
             List<string> notes = new List<string>();
+            if (exporter.AttachmentCount > 0) notes.Add(exporter.AttachmentCount.ToString(CultureInfo.InvariantCulture) + " 个本地附件需随 HTML 发送，详见附件清单");
             if (remote > 0) notes.Add(remote.ToString(CultureInfo.InvariantCulture) + " 张网络图片未内嵌，以链接形式保留");
             if (missing > 0) notes.Add(missing.ToString(CultureInfo.InvariantCulture) + " 张图片找不到或无法内嵌");
             return "已导出 HTML：" + name + "。注意：" + String.Join("，", notes.ToArray()) + "。";

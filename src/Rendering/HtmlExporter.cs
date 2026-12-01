@@ -29,6 +29,10 @@ namespace CodexMarkdownReader.Rendering
         private readonly Func<string, bool, MathImage> mathImage;
         private StringBuilder html;
         private int embeddedImages, remoteImages, missingImages;
+        private string exportDirectory;
+        private readonly SortedSet<string> attachments = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        public int AttachmentCount { get { return attachments.Count; } }
+        public IEnumerable<string> Attachments { get { return attachments; } }
 
         /// <summary>Local images written into the file as data URIs.</summary>
         public int EmbeddedImageCount { get { return embeddedImages; } }
@@ -46,7 +50,14 @@ namespace CodexMarkdownReader.Rendering
 
         public string Export(MarkdownDocument document, string title)
         {
+            return Export(document, title, baseDirectory);
+        }
+
+        public string Export(MarkdownDocument document, string title, string outputDirectory)
+        {
             html = new StringBuilder();
+            exportDirectory = outputDirectory;
+            attachments.Clear();
             embeddedImages = 0; remoteImages = 0; missingImages = 0;
             html.Append("<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n");
             html.Append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
@@ -61,10 +72,15 @@ namespace CodexMarkdownReader.Rendering
                     html.Append("<section class=\"footnotes\">\n<hr>\n<ol>\n");
                     foreach (FootnoteDefinition footnote in document.UsedFootnotes)
                     {
-                        string number = footnote.Number.ToString(CultureInfo.InvariantCulture);
-                        html.Append("<li id=\"fn-").Append(number).Append("\">\n");
+                        html.Append("<li id=\"").Append(footnote.Anchor).Append("\">\n");
                         WriteBlocks(footnote.Blocks, 1);
-                        html.Append("<a href=\"#fnref-").Append(number).Append("\" class=\"footnote-back\" aria-label=\"返回正文\">↩</a>\n</li>\n");
+                        for (int i = 1; i <= footnote.ReferenceCount; i++)
+                        {
+                            html.Append(" <a href=\"#").Append(footnote.ReferenceAnchor(i))
+                                .Append("\" class=\"footnote-back\" aria-label=\"返回正文第 ").Append(i).Append(" 处引用\">")
+                                .Append(footnote.ReturnLabel(i)).Append("</a>");
+                        }
+                        html.Append("\n</li>\n");
                     }
                     html.Append("</ol>\n</section>\n");
                 }
@@ -228,7 +244,8 @@ namespace CodexMarkdownReader.Rendering
                 case InlineKind.FootnoteRef:
                     {
                         string number = inline.FootnoteNumber.ToString(CultureInfo.InvariantCulture);
-                        html.Append("<sup class=\"footnote-ref\"><a id=\"fnref-").Append(number).Append("\" href=\"#fn-").Append(number).Append("\">[").Append(number).Append("]</a></sup>");
+                        html.Append("<sup class=\"footnote-ref\"><a id=\"").Append(inline.Footnote.ReferenceAnchor(inline.FootnoteOccurrence))
+                            .Append("\" href=\"#").Append(inline.Footnote.Anchor).Append("\">[").Append(number).Append("]</a></sup>");
                         break;
                     }
                 case InlineKind.Link:
@@ -259,9 +276,34 @@ namespace CodexMarkdownReader.Rendering
                 case LinkKind.MarkdownFile:
                 case LinkKind.LocalFile:
                 case LinkKind.LocalDirectory:
-                    return target.Uri == null ? null : target.Uri.AbsoluteUri + (String.IsNullOrEmpty(target.Fragment) ? "" : "#" + Uri.EscapeDataString(target.Fragment));
+                    string href = RelativeLocalHref(exportDirectory, target);
+                    if (href != null)
+                        attachments.Add(Uri.UnescapeDataString(href));
+                    else
+                    {
+                        // The export can be on a different drive. Keep the source document's
+                        // relative layout so the attachment can be copied alongside the HTML.
+                        href = RelativeLocalHref(baseDirectory, target);
+                        if (href == null)
+                        {
+                            attachments.Add(target.Path + "（跨卷目标，需重新链接）");
+                            return null;
+                        }
+                        attachments.Add(Uri.UnescapeDataString(href) + "（请从 " + target.Path + " 复制到这个相对位置）");
+                    }
+                    return href + (String.IsNullOrEmpty(target.Fragment) ? "" : "#" + Uri.EscapeDataString(target.Fragment));
             }
             return null;
+        }
+
+        private static string RelativeLocalHref(string directory, LinkTarget target)
+        {
+            if (String.IsNullOrEmpty(directory) || LinkPolicy.IsDevicePath(directory) || target.Uri == null) return null;
+            string full = Path.GetFullPath(directory);
+            if (!String.Equals(Path.GetPathRoot(full), Path.GetPathRoot(target.Path), StringComparison.OrdinalIgnoreCase)) return null;
+            Uri folder = LinkPolicy.CreateLocalFileUri(full.TrimEnd('\\', '/') + Path.DirectorySeparatorChar);
+            string href = folder.MakeRelativeUri(target.Uri).OriginalString;
+            return href.Length == 0 ? "./" : href;
         }
 
         private void WriteImage(Inline inline)

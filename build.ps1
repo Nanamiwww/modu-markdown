@@ -53,6 +53,7 @@ if (Test-Path -LiteralPath $exe) {
 $arguments = @(
     "/nologo", "/target:winexe", "/optimize+", "/platform:anycpu", "/codepage:65001", "/warn:3",
     "/out:$exe",
+    "/resource:$root\src\Tests\Fixtures\ReaderRendering.md,ReaderRendering.md",
     "/reference:$wpf\PresentationCore.dll", "/reference:$wpf\PresentationFramework.dll", "/reference:$wpf\WindowsBase.dll",
     "/reference:$wpf\System.Printing.dll", "/reference:$wpf\ReachFramework.dll",
     "/reference:$framework\System.Xaml.dll", "/reference:$framework\System.Core.dll", "/reference:$framework\System.dll",

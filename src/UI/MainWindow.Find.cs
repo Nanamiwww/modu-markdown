@@ -34,6 +34,14 @@ namespace CodexMarkdownReader.UI
             public int Length;
         }
 
+        private sealed class FindTableRow
+        {
+            public int Start;
+            public TableCell FirstCell;
+            public readonly List<int> CellEnds = new List<int>();
+            public int End { get { return CellEnds[CellEnds.Count - 1]; } }
+        }
+
         private Border findBar;
         private TextBox findBox;
         private TextBlock findPlaceholder;
@@ -42,15 +50,25 @@ namespace CodexMarkdownReader.UI
         private Button findScopeButton;
         private bool findInPreview = true;
         private bool findDirty = true;
-        private readonly List<FindMatch> findMatches = new List<FindMatch>();
+        // One integer per occurrence. WPF ranges are resolved only for navigation and visible highlights.
+        private readonly List<int> findMatches = new List<int>();
+        private readonly List<FindSegment> previewSegments = new List<FindSegment>();
+        private readonly List<FindTableRow> previewRows = new List<FindTableRow>();
+        private FlowDocument indexedPreview;
+        private string previewSearchText;
+        private int findLength;
         private int findIndex = -1;
         private DispatcherTimer findTimer;
         private bool lastFocusWasPreview;
-        private bool previewHighlighted;
-        private FindMatch highlightedCurrent;
+        private FindOverlay findOverlay;
+        private TextBox selectedFindBox;
 
         private Border BuildFindBar()
         {
+            findOverlay = new FindOverlay(this);
+            previewPanel.Children.Add(findOverlay);
+            preview.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(delegate { findOverlay.InvalidateVisual(); }));
+
             Border bar = new Border();
             bar.Visibility = Visibility.Collapsed;
             bar.HorizontalAlignment = HorizontalAlignment.Right;
@@ -152,7 +170,7 @@ namespace CodexMarkdownReader.UI
                 if (text.Length < 200 && text.IndexOf('\n') < 0) selected = text.Trim();
             }
             findBar.Visibility = Visibility.Visible;
-            if (!String.IsNullOrEmpty(selected) && selected.IndexOf('\n') < 0) findBox.Text = selected;
+            if (!String.IsNullOrEmpty(selected) && selected.IndexOf('\n') < 0 && selected != findBox.Text) findBox.Text = selected;
             else RecomputeFind(true);
             findBox.Focus();
             findBox.SelectAll();
@@ -161,19 +179,16 @@ namespace CodexMarkdownReader.UI
         private void CloseFindBar()
         {
             findBar.Visibility = Visibility.Collapsed;
-            findMatches.Clear();
-            findIndex = -1;
-            ClearPreviewHighlights();
+            ClearFindResults();
             FocusPrimaryPane();
         }
 
-        /// <summary>Highlights live in the rendered document; re-render to drop them.</summary>
-        private void ClearPreviewHighlights()
+        private void RefreshFindForView()
         {
-            highlightedCurrent = null;
-            if (!previewHighlighted) return;
-            previewHighlighted = false;
-            RenderNow(true, true);
+            if (findBar.Visibility != Visibility.Visible) return;
+            if (viewMode != ViewMode.Split) findInPreview = viewMode == ViewMode.Preview;
+            UpdateFindScope();
+            RecomputeFind(true);
         }
 
         private void UpdateFindScope()
@@ -211,12 +226,36 @@ namespace CodexMarkdownReader.UI
             findTimer.Start();
         }
 
-        private void ClearFindResults()
+        private void ClearFindResults(bool keepIndex = false)
         {
             findMatches.Clear();
-            findIndex = -1;
+            if (!keepIndex) findIndex = -1;
             findDirty = true;
+            ClearCodeSelection();
+            if (findOverlay != null) findOverlay.InvalidateVisual();
             if (findCount != null) findCount.Text = "";
+            if (findBar.Visibility == Visibility.Visible) InvalidateFindResults();
+            else if (findTimer != null) findTimer.Stop();
+        }
+
+        private void ClearCodeSelection()
+        {
+            if (selectedFindBox != null) selectedFindBox.Select(0, 0);
+            selectedFindBox = null;
+        }
+
+        private void PreviewChangedForFind()
+        {
+            indexedPreview = null;
+            previewSearchText = null;
+            previewSegments.Clear();
+            previewRows.Clear();
+            if (findInPreview && findBar.Visibility == Visibility.Visible)
+            {
+                // ResetDocument clears the selection separately when opening another file.
+                // A redraw of this document (e.g. a theme change) keeps the active match.
+                ClearFindResults(true);
+            }
         }
 
         private StringComparison FindComparison
@@ -226,22 +265,21 @@ namespace CodexMarkdownReader.UI
 
         private void RecomputeFind(bool jumpToFirst)
         {
+            if (findTimer != null) findTimer.Stop();
+            int previousIndex = findIndex;
             findMatches.Clear();
             findDirty = false;
             string query = findBox.Text;
-            ClearPreviewHighlights();
+            findLength = query.Length;
+            ClearCodeSelection();
+            findOverlay.InvalidateVisual();
             if (String.IsNullOrEmpty(query))
             {
                 findIndex = -1;
                 findCount.Text = "";
                 return;
             }
-            if (findInPreview)
-            {
-                CollectPreviewMatches(query);
-                HighlightPreviewMatches();
-            }
-            else CollectSourceMatches(query);
+            CollectMatches(query);
 
             if (findMatches.Count == 0)
             {
@@ -249,10 +287,16 @@ namespace CodexMarkdownReader.UI
                 findCount.Text = "无结果";
                 return;
             }
-            if (jumpToFirst || findIndex < 0 || findIndex >= findMatches.Count)
+            findIndex = jumpToFirst || previousIndex < 0 || previousIndex >= findMatches.Count ? FirstMatchNearCurrentPosition() : previousIndex;
+            if (jumpToFirst || previousIndex < 0 || previousIndex >= findMatches.Count) SelectFindMatch();
+            else if (findInPreview)
             {
-                findIndex = FirstMatchNearCurrentPosition();
-                SelectFindMatch();
+                FindMatch match = ResolvePreviewMatch(findIndex);
+                if (match != null && match.Box != null)
+                {
+                    selectedFindBox = match.Box;
+                    match.Box.Select(match.Index, match.Length);
+                }
             }
             UpdateFindCount();
         }
@@ -267,110 +311,108 @@ namespace CodexMarkdownReader.UI
             if (!findInPreview)
             {
                 int caret = source.SelectionStart;
-                for (int i = 0; i < findMatches.Count; i++) if (findMatches[i].Index >= caret) return i;
-                return 0;
+                int found = findMatches.BinarySearch(caret);
+                int next = found >= 0 ? found : ~found;
+                return next < findMatches.Count ? next : 0;
             }
-            for (int i = 0; i < findMatches.Count; i++)
-            {
-                FindMatch match = findMatches[i];
-                if (match.Start == null) continue;
-                try
-                {
-                    Rect rect = match.Start.GetCharacterRect(LogicalDirection.Forward);
-                    if (!rect.IsEmpty && rect.Top >= 0) return i;
-                }
-                catch { }
-            }
-            return 0;
+            int first = FirstVisibleMatch();
+            return first < findMatches.Count ? first : 0;
         }
 
         private void StepFind(int direction)
         {
             if (findBar.Visibility != Visibility.Visible) { OpenFindBar(); return; }
-            if (findDirty) RecomputeFind(false);
+            if (findDirty)
+            {
+                bool hadCurrentMatch = findIndex >= 0;
+                RecomputeFind(false);
+                if (!hadCurrentMatch) return;
+            }
             if (findMatches.Count == 0) return;
             findIndex = (findIndex + direction + findMatches.Count) % findMatches.Count;
             SelectFindMatch();
             UpdateFindCount();
         }
 
-        private void HighlightPreviewMatches()
+        private void EnsurePreviewIndex()
         {
-            Brush brush = ReaderApp.Palette != null ? ReaderApp.Palette["FindMatch"] : Brushes.Yellow;
-            int count = 0;
-            foreach (FindMatch match in findMatches)
-            {
-                if (match.Start == null || match.End == null) continue;
-                try { new TextRange(match.Start, match.End).ApplyPropertyValue(TextElement.BackgroundProperty, brush); }
-                catch { }
-                previewHighlighted = true;
-                if (++count >= 1000) break;
-            }
-        }
-
-        private void CollectSourceMatches(string query)
-        {
-            string text = source.Text;
-            StringComparison comparison = FindComparison;
-            int index = 0;
-            while (index <= text.Length - query.Length)
-            {
-                int found = text.IndexOf(query, index, comparison);
-                if (found < 0) break;
-                FindMatch match = new FindMatch();
-                match.Index = found;
-                match.Length = query.Length;
-                findMatches.Add(match);
-                index = found + Math.Max(1, query.Length);
-                if (findMatches.Count >= 5000) break;
-            }
-        }
-
-        private void CollectPreviewMatches(string query)
-        {
-            FlowDocument document = preview.Document;
-            if (document == null) return;
-            List<FindSegment> segments = new List<FindSegment>();
+            if (indexedPreview == preview.Document && previewSearchText != null) return;
+            indexedPreview = preview.Document;
+            previewSegments.Clear();
+            previewRows.Clear();
             StringBuilder text = new StringBuilder();
-            foreach (Block block in document.Blocks) CollectBlockText(block, segments, text);
-            string all = text.ToString();
+            if (indexedPreview != null)
+                foreach (Block block in indexedPreview.Blocks) CollectBlockText(block, previewSegments, text);
+            previewSearchText = text.ToString();
+        }
+
+        private void CollectMatches(string query)
+        {
+            if (findInPreview) EnsurePreviewIndex();
+            string text = findInPreview ? previewSearchText : source.Text;
             StringComparison comparison = FindComparison;
-            int index = 0;
-            int segmentCursor = 0;
-            while (index <= all.Length - query.Length)
+            int next = 0;
+            int segment = 0;
+            while (next <= text.Length - query.Length)
             {
-                int found = all.IndexOf(query, index, comparison);
-                if (found < 0) break;
-                index = found + Math.Max(1, query.Length);
-                while (segmentCursor < segments.Count && segments[segmentCursor].Start + segments[segmentCursor].Length <= found) segmentCursor++;
-                if (segmentCursor >= segments.Count) break;
-                FindSegment first = segments[segmentCursor];
-                if (found < first.Start) continue;
-                int endPosition = found + query.Length;
-                int lastIndex = segmentCursor;
-                while (lastIndex < segments.Count && segments[lastIndex].Start + segments[lastIndex].Length < endPosition) lastIndex++;
-                if (lastIndex >= segments.Count) continue;
-                FindSegment last = segments[lastIndex];
-                FindMatch match = new FindMatch();
-                if (first.Box != null || last.Box != null)
+                int start = text.IndexOf(query, next, comparison);
+                if (start < 0) break;
+                next = start + query.Length;
+                if (findInPreview)
                 {
-                    if (!Object.ReferenceEquals(first, last) || first.Box == null) continue;
-                    match.Box = first.Box;
-                    match.Index = found - first.Start;
-                    match.Length = query.Length;
+                    while (segment < previewSegments.Count && SegmentEnd(segment) <= start) segment++;
+                    if (segment == previewSegments.Count) break;
+                    FindSegment first = previewSegments[segment];
+                    if (start < first.Start) continue;
+                    if (next > SegmentEnd(segment))
+                    {
+                        int last = SegmentAt(next - 1);
+                        if (last < 0 || first.Box != null || previewSegments[last].Box != null) continue;
+                    }
                 }
-                else
-                {
-                    match.Start = first.Run.ContentStart.GetPositionAtOffset(found - first.Start);
-                    match.End = last.Run.ContentStart.GetPositionAtOffset(endPosition - last.Start);
-                    if (match.Start == null || match.End == null) continue;
-                }
-                findMatches.Add(match);
-                if (findMatches.Count >= 5000) break;
+                findMatches.Add(start);
             }
         }
 
-        private static void CollectBlockText(Block block, List<FindSegment> segments, StringBuilder text)
+        private int SegmentEnd(int index)
+        {
+            return previewSegments[index].Start + previewSegments[index].Length;
+        }
+
+        private int SegmentAt(int offset)
+        {
+            int left = 0, right = previewSegments.Count;
+            while (left < right)
+            {
+                int middle = left + (right - left) / 2;
+                if (SegmentEnd(middle) <= offset) left = middle + 1;
+                else right = middle;
+            }
+            return left < previewSegments.Count && previewSegments[left].Start <= offset ? left : -1;
+        }
+
+        private FindMatch ResolvePreviewMatch(int index)
+        {
+            int start = findMatches[index];
+            int first = SegmentAt(start), last = SegmentAt(start + findLength - 1);
+            if (first < 0 || last < 0) return null;
+            FindSegment from = previewSegments[first], to = previewSegments[last];
+            FindMatch match = new FindMatch();
+            match.Length = findLength;
+            if (from.Box != null)
+            {
+                match.Box = from.Box;
+                match.Index = start - from.Start;
+            }
+            else
+            {
+                match.Start = from.Run.ContentStart.GetPositionAtOffset(start - from.Start);
+                match.End = to.Run.ContentStart.GetPositionAtOffset(start + findLength - to.Start);
+            }
+            return match;
+        }
+
+        private void CollectBlockText(Block block, List<FindSegment> segments, StringBuilder text)
         {
             Paragraph paragraph = block as Paragraph;
             if (paragraph != null)
@@ -396,10 +438,16 @@ namespace CodexMarkdownReader.UI
             {
                 foreach (TableRowGroup group in table.RowGroups)
                     foreach (TableRow row in group.Rows)
+                    {
+                        if (row.Cells.Count == 0) continue;
+                        FindTableRow indexedRow = new FindTableRow { Start = text.Length, FirstCell = row.Cells[0] };
                         foreach (TableCell cell in row.Cells)
                         {
                             foreach (Block child in cell.Blocks) CollectBlockText(child, segments, text);
+                            indexedRow.CellEnds.Add(text.Length);
                         }
+                        previewRows.Add(indexedRow);
+                    }
                 return;
             }
             BlockUIContainer container = block as BlockUIContainer;
@@ -459,39 +507,43 @@ namespace CodexMarkdownReader.UI
         private void SelectFindMatch()
         {
             if (findIndex < 0 || findIndex >= findMatches.Count) return;
-            FindMatch match = findMatches[findIndex];
+            ClearCodeSelection();
+            findOverlay.InvalidateVisual();
             if (!findInPreview)
             {
-                source.Select(match.Index, match.Length);
+                int index = findMatches[findIndex];
+                source.Select(index, findLength);
                 try
                 {
                     source.UpdateLayout();
                     EnsureScrollViewers();
-                    Rect rect = source.GetRectFromCharacterIndex(match.Index);
+                    Rect rect = source.GetRectFromCharacterIndex(index);
                     if (sourceScroll != null && !rect.IsEmpty && (rect.Top < 20 || rect.Bottom > sourceScroll.ViewportHeight - 20))
                         sourceScroll.ScrollToVerticalOffset(Math.Max(0, sourceScroll.VerticalOffset + rect.Top - sourceScroll.ViewportHeight / 3));
                 }
                 catch { }
                 return;
             }
+            FindMatch match = ResolvePreviewMatch(findIndex);
+            if (match == null) return;
             if (match.Box != null)
             {
                 try { preview.Selection.Select(preview.Document.ContentStart, preview.Document.ContentStart); } catch { }
+                selectedFindBox = match.Box;
                 match.Box.Select(match.Index, match.Length);
                 match.Box.BringIntoView();
                 Rect boxRect = match.Box.GetRectFromCharacterIndex(match.Index);
                 if (!boxRect.IsEmpty) match.Box.ScrollToHorizontalOffset(Math.Max(0, match.Box.HorizontalOffset + boxRect.Left - 40));
-                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate { CenterPreviewOn(match.Box.TranslatePoint(new Point(0, 0), preview).Y); }));
+                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate
+                {
+                    if (selectedFindBox != match.Box) return;
+                    Rect edge = FindEdge(match, false);
+                    if (!edge.IsEmpty) CenterPreviewOn(edge.Top);
+                }));
                 return;
             }
             try
             {
-                Palette palette = ReaderApp.Palette ?? Palette.Create(false);
-                if (highlightedCurrent != null && highlightedCurrent.Start != null)
-                    new TextRange(highlightedCurrent.Start, highlightedCurrent.End).ApplyPropertyValue(TextElement.BackgroundProperty, palette["FindMatch"]);
-                new TextRange(match.Start, match.End).ApplyPropertyValue(TextElement.BackgroundProperty, palette["FindCurrent"]);
-                highlightedCurrent = match;
-                previewHighlighted = true;
                 Rect rect = match.Start.GetCharacterRect(LogicalDirection.Forward);
                 if (!rect.IsEmpty) CenterPreviewOn(rect.Top);
             }
