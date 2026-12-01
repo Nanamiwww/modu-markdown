@@ -1,0 +1,24 @@
+name: Windows build and self-test
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build portable reader and run regression tests
+        shell: powershell
+        run: ./build.ps1
+      - name: Collect self-test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-self-test
+          path: |
+            dist/build-log.txt
+            dist/selftest-report.txt
