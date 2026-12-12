@@ -16,6 +16,7 @@ $verified = Join-Path $stage "unpacked"
 $package = Join-Path $PSScriptRoot "package"
 $files = [ordered]@{
     "ModuMarkdown.exe" = $exe
+    "LICENSE.txt" = (Join-Path $root "LICENSE")
     "使用说明.md" = (Join-Path $root "使用说明.md")
     "示例文档.md" = (Join-Path $package "示例文档.md")
     "科研公式示例.md" = (Join-Path $package "科研公式示例.md")

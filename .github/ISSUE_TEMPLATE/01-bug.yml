@@ -1,0 +1,41 @@
+name: 报告问题 / Bug report
+description: 报告打开、阅读、编辑、保存或导出时的异常。For formula issues, use the formula form.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        反馈内容会公开显示。请用虚构的文件名和内容替换私人信息，检查截图里的路径和最近文件。
+        Issues are public. Remove private text, file paths and recent files from examples and screenshots.
+  - type: input
+    id: environment
+    attributes:
+      label: 墨读和 Windows 版本 / Versions
+      placeholder: "墨读 2.2 · Windows 11"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: 从打开文件开始，列出能稳定触发问题的操作。
+      placeholder: |
+        1. 打开一份包含表格的文档
+        2. 按 Ctrl+3 切到预览
+        3. 按 Ctrl+P 打印
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 实际结果与预期 / Actual and expected results
+      description: 说明哪里与预期不同，可附上已去除私人信息的截图。
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: 最小 Markdown 示例 / Minimal example
+      description: 如能用几行文字复现，请直接粘贴原文。请勿上传完整原稿或日志。
+      render: text

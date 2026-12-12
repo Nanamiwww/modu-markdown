@@ -1,0 +1,45 @@
+name: 公式兼容性 / Formula rendering
+description: 数学公式、化学式、物理量或单位排版问题。Math, chemistry or units.
+title: "[Formula] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请用可公开的最短示例复现，保留公式前后的分隔符、换行、注释和必要的宏定义。
+        This form is public. Include delimiters, line breaks, comments and any required macros.
+  - type: input
+    id: environment
+    attributes:
+      label: 墨读和 Windows 版本 / Versions
+      placeholder: "墨读 2.2 · Windows 10"
+    validations:
+      required: true
+  - type: dropdown
+    id: output
+    attributes:
+      label: 在哪里看到问题？ / Where does it happen?
+      multiple: true
+      options:
+        - 分栏或预览 / Split or preview
+        - 导出的 HTML / Exported HTML
+        - 打印或 PDF / Print or PDF
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: Markdown 公式原文 / Formula source
+      description: 直接粘贴原文，表单会自动加上代码块。
+      placeholder: |
+        $\ce{Fe^3+}$
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: difference
+    attributes:
+      label: 实际与预期的排版 / Actual and expected rendering
+      description: 如有悬停提示，请一并写出。截图请遮盖本机路径与私密内容。
+    validations:
+      required: true
