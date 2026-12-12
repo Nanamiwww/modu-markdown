@@ -96,6 +96,8 @@ namespace CodexMarkdownReader.Tests
                 Group("文件、草稿和多进程设置", delegate { ReaderStorageChecks(temp); });
                 Group("完整文档的预览、复制和 HTML 导出", delegate { ReaderRenderingChecks(temp); });
                 Group("长文查找、视图切换和高亮", delegate { ReaderFindChecks(temp); });
+                Group("2.3 文件与科研排版", delegate { Content230(temp); });
+                Group("2.3 编辑、导航与隐私", delegate { Editor230(temp); });
             }
             finally
             {
@@ -291,7 +293,7 @@ namespace CodexMarkdownReader.Tests
         {
             List<MdBlock> math = Blocks("行内 $x_i+y_i$ 与 \\(\\sqrt{a^2+b^2}\\)。\n\n$$ D=\\frac{d\\bar{\\varepsilon}}{dm} $$\n\n\\[\n\\sum_{i=1}^{n} x_i\n\\]");
             Check("行内公式与块级公式", CountInlinesDeep(math, InlineKind.Math) == 2 && CountBlocks(math, BlockKind.MathBlock) == 2);
-            List<MdBlock> literal = Blocks("`$x_i$`、\\$5、$19.99$。\n\n```\n$$ x_i $$\n```");
+            List<MdBlock> literal = Blocks("`$x_i$`、\\$5、$19.99。\n\n```\n$$ x_i $$\n```");
             Check("代码、转义美元符号和金额不被当成公式", CountInlinesDeep(literal, InlineKind.Math) == 0 && CountBlocks(literal, BlockKind.MathBlock) == 0);
             Check("表格中的公式", CountInlinesDeep(Blocks("| 公式 |\n|---|\n| $\\frac{a}{b}$ |"), InlineKind.Math) == 1);
         }

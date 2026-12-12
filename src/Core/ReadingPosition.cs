@@ -23,13 +23,16 @@ namespace CodexMarkdownReader.Core
         {
             try
             {
+                if (AppSettings.PrivateSession) return null;
                 string[] fields = File.ReadAllLines(PositionFile(path), Encoding.UTF8);
                 ReadingPosition value = new ReadingPosition();
                 if (fields.Length != 3 || !TryFraction(fields[1], out value.SectionFraction) ||
                     !TryFraction(fields[2], out value.DocumentFraction)) return null;
-                value.Heading = fields[0];
+                value.Heading = fields[0].StartsWith("id:", StringComparison.Ordinal) ? AppSettings.Decode(fields[0].Substring(3)) : fields[0];
                 return value;
             }
+            catch (ArgumentException) { return null; }
+            catch (FormatException) { return null; }
             catch (IOException) { return null; }
             catch (UnauthorizedAccessException) { return null; }
         }
@@ -41,13 +44,24 @@ namespace CodexMarkdownReader.Core
 
         internal void Save(string path)
         {
+            if (AppSettings.PrivateSession) return;
             string temporary = null;
             try
             {
                 string file = PositionFile(path);
-                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                DirectoryInfo folder = Directory.CreateDirectory(Path.GetDirectoryName(file));
+                if (!File.Exists(file))
+                {
+                    var marks = folder.GetFiles("*.pos");
+                    if (marks.Length >= 500)
+                    {
+                        Array.Sort(marks, (a,b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
+                        for (int i = 499; i < marks.Length; i++)
+                            if (marks[i].Name.Length == 47) try { marks[i].Delete(); } catch (IOException) { }
+                    }
+                }
                 temporary = Path.Combine(Path.GetDirectoryName(file), Guid.NewGuid().ToString("N") + ".tmp");
-                File.WriteAllLines(temporary, new string[] { Heading, SectionFraction.ToString("R", CultureInfo.InvariantCulture),
+                File.WriteAllLines(temporary, new string[] { "id:" + AppSettings.Encode(Heading), SectionFraction.ToString("R", CultureInfo.InvariantCulture),
                     DocumentFraction.ToString("R", CultureInfo.InvariantCulture) }, new UTF8Encoding(false));
                 if (!File.Exists(file))
                 {
@@ -56,6 +70,7 @@ namespace CodexMarkdownReader.Core
                 }
                 TextFileCodec.ReplaceFromSameDirectory(temporary, file);
             }
+            catch (ArgumentException) { }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             finally

@@ -211,7 +211,7 @@ namespace CodexMarkdownReader.Markdown
                     continue;
                 }
                 if (c == '{') depth++;
-                else if (c == '}') { depth--; if (!bracket && depth == 0) break; }
+                else if (c == '}') { if (depth == 0) break; depth--; if (!bracket && depth == 0) break; }
                 else if (bracket && c == ']' && depth == 0) break;
             }
             return p;

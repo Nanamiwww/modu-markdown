@@ -141,19 +141,28 @@ namespace CodexMarkdownReader.Rendering
     {
         public double Width, Baseline, InkTop, InkBottom, InkLeft, InkRight;
 
-        private static readonly Dictionary<string, GlyphMetrics> Cache = new Dictionary<string, GlyphMetrics>(StringComparer.Ordinal);
+        private struct GlyphKey : IEquatable<GlyphKey>
+        {
+            public Typeface Face;
+            public string Text;
+            public double Size;
+            public bool Equals(GlyphKey other) { return Size == other.Size && Face.Equals(other.Face) && Text == other.Text; }
+            public override bool Equals(object obj) { return obj is GlyphKey && Equals((GlyphKey)obj); }
+            public override int GetHashCode() { return Face.GetHashCode() ^ Text.GetHashCode() ^ Size.GetHashCode(); }
+        }
+        private static readonly Dictionary<GlyphKey, GlyphMetrics> Cache = new Dictionary<GlyphKey, GlyphMetrics>();
+        private static readonly Queue<GlyphKey> order = new Queue<GlyphKey>();
         private static readonly CultureInfo Culture = CultureInfo.GetCultureInfo("zh-CN");
 
-        public static FormattedText Format(string text, Typeface face, double size, Brush ink)
+        public static FormattedText Format(string text, Typeface face, double size, Brush ink, double dpi = 1)
         {
-            return new FormattedText(text, Culture, FlowDirection.LeftToRight, face, Math.Max(1, Math.Min(1000, size)), ink ?? Brushes.Black, 1.0);
+            return new FormattedText(text, Culture, FlowDirection.LeftToRight, face, Math.Max(1, Math.Min(1000, size)), ink ?? Brushes.Black, dpi);
         }
 
         public static GlyphMetrics Get(string text, Typeface face, double size)
         {
             if (String.IsNullOrEmpty(text)) return new GlyphMetrics();
-            string key = face.FontFamily.Source + "|" + face.Style.ToString() + "|" + face.Weight.ToString() + "|" +
-                size.ToString("R", CultureInfo.InvariantCulture) + "|" + text;
+            GlyphKey key = new GlyphKey { Face = face, Text = text, Size = size };
             GlyphMetrics metrics;
             lock (Cache)
             {
@@ -186,7 +195,8 @@ namespace CodexMarkdownReader.Rendering
             }
             lock (Cache)
             {
-                if (Cache.Count > 20000) Cache.Clear();
+                if (!Cache.ContainsKey(key)) order.Enqueue(key);
+                while (order.Count > 20000) Cache.Remove(order.Dequeue());
                 Cache[key] = metrics;
             }
             return metrics;
@@ -234,7 +244,8 @@ namespace CodexMarkdownReader.Rendering
         protected override void Draw(DrawingContext dc)
         {
             if (Text.Length == 0) return;
-            if (formatted == null) formatted = GlyphMetrics.Format(Text, Face, Em, Ink);
+            double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+            if (formatted == null || formatted.PixelsPerDip != dpi) formatted = GlyphMetrics.Format(Text, Face, Em, Ink, dpi);
             dc.DrawText(formatted, new Point(0, Ascent - baseline));
         }
 
@@ -713,7 +724,8 @@ namespace CodexMarkdownReader.Rendering
             }
             if (useGlyph)
             {
-                if (formatted == null) formatted = GlyphMetrics.Format(Kind, face, glyphSize, ink);
+                double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+                if (formatted == null || formatted.PixelsPerDip != dpi) formatted = GlyphMetrics.Format(Kind, face, glyphSize, ink, dpi);
                 dc.DrawText(formatted, new Point(0, glyphOriginY));
                 return;
             }

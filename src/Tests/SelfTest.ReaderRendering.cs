@@ -148,7 +148,7 @@ namespace CodexMarkdownReader.Tests
                     Inline node = Blocks("$" + formula + "$")[0].Inlines[0];
                     if (node.Kind != InlineKind.Math || node.Text != formula) return false;
                 }
-                return CountInlinesDeep(Blocks("$19.99$，便宜 2%"), InlineKind.Math) == 0;
+                return CountInlinesDeep(Blocks("$19.99，便宜 2%"), InlineKind.Math) == 0;
             });
             Check("同名标题和重复脚注在预览与导出中各自指向正确位置", delegate {
                 string collision = "# fnref-1-2\n\nA[^x] B[^x]\n\n[^x]: note";

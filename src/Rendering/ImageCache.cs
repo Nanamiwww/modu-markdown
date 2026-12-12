@@ -114,36 +114,31 @@ namespace CodexMarkdownReader.Rendering
             try
             {
                 int sourceWidth, sourceHeight;
-                using (FileStream probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                BitmapSource bitmap;
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    BitmapDecoder decoder = BitmapDecoder.Create(probe, BitmapCreateOptions.DelayCreation | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
+                    BitmapDecoder decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
                     BitmapFrame frame = decoder.Frames[0];
-                    sourceWidth = frame.PixelWidth;
-                    sourceHeight = frame.PixelHeight;
-                }
-                // The size is checked from the header, before any pixel memory is allocated.
-                double scale = DecodeScale(sourceWidth, sourceHeight);
-                if (scale <= 0) return null;
-
-                BitmapImage bitmap = new BitmapImage();
-                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                {
-                    bitmap.BeginInit();
-                    bitmap.CacheOption = BitmapCacheOption.OnLoad;
-                    bitmap.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
-                    // Only shrink: DecodePixelWidth also enlarges small images, which blew icons up to full width.
-                    // Both sides are set: with the width alone a very narrow image (1 px wide) cannot get any
-                    // shorter, because its width is already as small as it can be.
-                    if (scale < 1.0)
+                    int orientation = ExportImage.Orientation(decoder, frame);
+                    bool turn = orientation >= 5;
+                    sourceWidth = turn ? frame.PixelHeight : frame.PixelWidth;
+                    sourceHeight = turn ? frame.PixelWidth : frame.PixelHeight;
+                    double scale = DecodeScale(sourceWidth, sourceHeight);
+                    if (scale <= 0) return null;
+                    stream.Position = 0;
+                    BitmapImage decoded = new BitmapImage();
+                    decoded.BeginInit();
+                    decoded.CacheOption = BitmapCacheOption.OnLoad;
+                    if (scale < 1)
                     {
-                        bitmap.DecodePixelWidth = Math.Max(1, (int)Math.Floor(sourceWidth * scale));
-                        bitmap.DecodePixelHeight = Math.Max(1, (int)Math.Floor(sourceHeight * scale));
+                        decoded.DecodePixelWidth = Math.Max(1, (int)Math.Floor(frame.PixelWidth * scale));
+                        decoded.DecodePixelHeight = Math.Max(1, (int)Math.Floor(frame.PixelHeight * scale));
                     }
-                    bitmap.StreamSource = stream;
-                    bitmap.EndInit();
+                    decoded.StreamSource = stream;
+                    decoded.EndInit();
+                    bitmap = ExportImage.Orient(decoded, orientation);
+                    bitmap.Freeze();
                 }
-                bitmap.Freeze();
-                // Whatever the decoder did, never keep a bitmap beyond the limits.
                 if (bitmap.PixelWidth > MaxDecodeWidth || bitmap.PixelHeight > MaxDecodeHeight ||
                     (long)bitmap.PixelWidth * bitmap.PixelHeight > MaxDecodePixels) return null;
                 Entry entry = new Entry();

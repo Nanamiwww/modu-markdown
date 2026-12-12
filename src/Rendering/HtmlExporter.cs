@@ -30,7 +30,17 @@ namespace CodexMarkdownReader.Rendering
         private readonly Func<string, bool, MathImage> mathImage;
         private StringBuilder html;
         private bool documentMayDefineMacros;
+        private List<HeadingInfo> headings;
         private int embeddedImages, remoteImages, missingImages;
+        internal Func<string, bool> ApproveImage;
+        internal Func<string, string, string> StoreImage;
+        internal bool CompactPhotos;
+        internal bool English;
+        private readonly Dictionary<string, string> imageSources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, MathImage> formulaImages = new Dictionary<string, MathImage>(StringComparer.Ordinal);
+        private long imageChars, cacheChars;
+        internal string ResourceDirectory;
+        internal int SavedResources { get; private set; }
         private string exportDirectory;
         private readonly SortedSet<string> attachments = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> attachmentPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -62,13 +72,19 @@ namespace CodexMarkdownReader.Rendering
         {
             html = new StringBuilder();
             documentMayDefineMacros = document.MayDefineMathMacros;
+            headings = document.Headings;
             exportDirectory = outputDirectory;
             attachments.Clear();
             attachmentPaths.Clear();
             portableNames.Clear();
             portableDirectory = null;
             embeddedImages = 0; remoteImages = 0; missingImages = 0;
-            html.Append("<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n");
+            imageChars = cacheChars = SavedResources = 0;
+            imageSources.Clear();
+            formulaImages.Clear();
+            html.Append("<!DOCTYPE html>\n<html lang=\"").Append(English ? "en" : "zh-CN").Append("\">\n<head>\n<meta charset=\"utf-8\">\n");
+            html.Append("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">\n");
+            html.Append("<meta name=\"referrer\" content=\"no-referrer\">\n");
             html.Append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
             html.Append("<meta name=\"generator\" content=\"墨读 Markdown\">\n");
             html.Append("<title>").Append(TextUtil.HtmlEncode(String.IsNullOrWhiteSpace(title) ? "Markdown 文档" : title)).Append("</title>\n");
@@ -108,6 +124,15 @@ namespace CodexMarkdownReader.Rendering
             switch (block.Kind)
             {
                 case BlockKind.Paragraph:
+                    if (String.Equals(block.RawText, "[TOC]", StringComparison.OrdinalIgnoreCase) && headings.Count > 0)
+                    {
+                        html.Append("<nav aria-label=\"目录\">");
+                        foreach (var h in headings)
+                            html.Append("<div style=\"margin-left:").Append(h.Level - 1).Append("em\"><a href=\"#")
+                                .Append(TextUtil.HtmlEncode(h.Id)).Append("\">").Append(TextUtil.HtmlEncode(h.Text)).Append("</a></div>");
+                        html.Append("</nav>");
+                        break;
+                    }
                     html.Append("<p>");
                     WriteInlines(block.Inlines);
                     html.Append("</p>\n");
@@ -143,7 +168,7 @@ namespace CodexMarkdownReader.Rendering
                     {
                         string kind = block.AlertKind.ToLowerInvariant();
                         string label = block.AlertKind == "NOTE" ? "说明" : block.AlertKind == "TIP" ? "提示" : block.AlertKind == "IMPORTANT" ? "重要" : block.AlertKind == "WARNING" ? "警告" : "注意";
-                        html.Append("<div class=\"alert alert-").Append(kind).Append("\"><p class=\"alert-title\">").Append(label).Append("</p>\n");
+                        html.Append("<div class=\"alert alert-").Append(TextUtil.HtmlEncode(kind)).Append("\"><p class=\"alert-title\">").Append(label).Append("</p>\n");
                         WriteBlocks(block.Children, depth);
                         html.Append("</div>\n");
                     }
@@ -262,6 +287,7 @@ namespace CodexMarkdownReader.Rendering
                         string href = ExportHref(inline.Href);
                         if (href == null) { WriteInlines(inline.Children); break; }
                         html.Append("<a href=\"").Append(TextUtil.HtmlEncode(href)).Append('"');
+                        if (href.StartsWith("http", StringComparison.OrdinalIgnoreCase)) html.Append(" rel=\"noopener noreferrer\"");
                         if (!String.IsNullOrEmpty(inline.Title)) html.Append(" title=\"").Append(TextUtil.HtmlEncode(inline.Title)).Append('"');
                         html.Append('>');
                         WriteInlines(inline.Children);
@@ -369,7 +395,20 @@ namespace CodexMarkdownReader.Rendering
                     .Append("\">").Append(alt.Length > 0 ? alt : "图片").Append("</a>]</span>");
                 return;
             }
-            string source = target.Kind == LinkKind.LocalFile ? ExportImage.Read(target.Path) : null;
+            string source = null;
+            if (target.Kind == LinkKind.LocalFile && (ApproveImage == null ? InsideDocumentFolder(target.Path) : ApproveImage(target.Path)))
+            {
+                if (!imageSources.TryGetValue(target.Path, out source))
+                {
+                    source = ExportImage.Read(target.Path, CompactPhotos);
+                    if (source != null && StoreImage != null)
+                    {
+                        source = StoreImage(target.Path, source);
+                        SavedResources++;
+                    }
+                    imageSources[target.Path] = source;
+                }
+            }
             if (source == null)
             {
                 missingImages++;
@@ -377,16 +416,41 @@ namespace CodexMarkdownReader.Rendering
                     .Append(target.Kind == LinkKind.LocalFile ? "（无法在清除附带信息后导出）" : "（文件不可用）").Append("]</span>");
                 return;
             }
-            embeddedImages++;
+            AccountImage(source);
+            if (StoreImage == null) embeddedImages++;
             html.Append("<img src=\"").Append(TextUtil.HtmlEncode(source)).Append("\" alt=\"").Append(alt).Append('"');
             if (!String.IsNullOrEmpty(inline.Title)) html.Append(" title=\"").Append(TextUtil.HtmlEncode(inline.Title)).Append('"');
             html.Append(" loading=\"lazy\">");
         }
 
+        private bool InsideDocumentFolder(string path)
+        {
+            return !String.IsNullOrEmpty(baseDirectory) && path.StartsWith(Path.GetFullPath(baseDirectory).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void AccountImage(string data)
+        {
+            imageChars += data.Length;
+            if (imageChars > 96L * 1024 * 1024) throw new InvalidOperationException("内嵌图片和公式已超过 96 MiB，请改用独立图片文件夹或精简文档。");
+        }
+
         private MathImage RenderMath(string source, bool block)
         {
             if (mathImage == null) return null;
-            try { return mathImage(source, block); }
+            try
+            {
+                bool reusable = !documentMayDefineMacros && source.IndexOf("\\label", StringComparison.Ordinal) < 0;
+                string key = (block ? "D" : "I") + source;
+                MathImage image;
+                if (reusable && formulaImages.TryGetValue(key, out image)) return image;
+                image = mathImage(source, block);
+                if (image != null && !String.IsNullOrEmpty(image.DataUri) && reusable && formulaImages.Count < 256 && cacheChars < 8 * 1024 * 1024)
+                {
+                    formulaImages[key] = image;
+                    cacheChars += image.DataUri.Length;
+                }
+                return image;
+            }
             catch { return null; }
         }
 
@@ -419,7 +483,8 @@ namespace CodexMarkdownReader.Rendering
                 html.Append(block ? "<code class=\"math-source\">$$ " : "<code class=\"math-source\">$").Append(alt).Append(block ? " $$</code>" : "$</code>");
                 return;
             }
-            html.Append("<img class=\"").Append(block ? "math math-display" : "math math-inline").Append("\" src=\"").Append(image.DataUri)
+            AccountImage(image.DataUri);
+            html.Append("<img class=\"").Append(block ? "math math-display" : "math math-inline").Append("\" src=\"").Append(TextUtil.HtmlEncode(image.DataUri))
                 .Append("\" width=\"").Append(Math.Ceiling(image.Width).ToString(CultureInfo.InvariantCulture))
                 .Append("\" height=\"").Append(Math.Ceiling(image.Height).ToString(CultureInfo.InvariantCulture)).Append('"');
             if (!block) html.Append(" style=\"vertical-align:-").Append(Math.Round(image.Depth, 1).ToString(CultureInfo.InvariantCulture)).Append("px\"");
@@ -427,7 +492,7 @@ namespace CodexMarkdownReader.Rendering
         }
 
         private const string Css = @":root { color-scheme: light dark; --text:#1f2328; --muted:#5e6772; --border:#e3e6ea; --code:#f6f7f9; --inline:#eff1f3; --accent:#16866a; --link:#0a7a5f; --quote:#f6f8f9; --bar:#cfd6dd; --bg:#ffffff; }
-@media (prefers-color-scheme: dark) { :root { --text:#e6e8eb; --muted:#9ba4ae; --border:#2a3037; --code:#161a1f; --inline:#23282f; --accent:#3aae8c; --link:#6acbae; --quote:#14191b; --bar:#3a424b; --bg:#0f1215; } img.math { filter: invert(1) hue-rotate(180deg); } }
+@media screen and (prefers-color-scheme: dark) { :root { --text:#e6e8eb; --muted:#9ba4ae; --border:#2a3037; --code:#161a1f; --inline:#23282f; --accent:#3aae8c; --link:#6acbae; --quote:#14191b; --bar:#3a424b; --bg:#0f1215; } img.math { filter: invert(1) hue-rotate(180deg); } }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.75 ""Segoe UI"", ""Microsoft YaHei"", ""PingFang SC"", ""Noto Sans CJK SC"", sans-serif; }
 .markdown-body { max-width: 860px; margin: 0 auto; padding: 40px 28px 80px; }
@@ -442,7 +507,7 @@ code { background: var(--inline); padding: .1em .35em; border-radius: 4px; font-
 pre { background: var(--code); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; overflow: auto; line-height: 1.55; }
 pre code { background: none; padding: 0; font-size: .88em; }
 kbd { border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 0 .35em; font-size: .85em; }
-mark { background: #fff0a0; }
+mark { background: #fff0a0; color: #30280b; }
 blockquote { margin-left: 0; padding: .6em 1em; border-left: 3px solid var(--bar); background: var(--quote); color: var(--muted); }
 blockquote > :last-child, .alert > :last-child { margin-bottom: 0; }
 .alert { padding: .6em 1em; border-left: 3px solid; background: var(--quote); }
@@ -465,6 +530,7 @@ img.math { max-width: none; }
 code.math-source { white-space: pre-wrap; }
 .footnotes { color: var(--muted); font-size: .92em; } .footnote-ref a { font-size: .8em; }
 .missing-image { color: var(--muted); font-style: italic; }
-@media print { body { background: #fff; color: #000; } .markdown-body { max-width: none; padding: 0; } pre { white-space: pre-wrap; } }";
+@media screen and (prefers-color-scheme: dark) { .alert .alert-title { color: var(--text); } }
+@media print { :root { color-scheme: light; } img.math { filter: none; max-width: 100%; } .math-block { overflow: visible; } body { background: #fff; color: #000; } .markdown-body { max-width: none; padding: 0; } pre { white-space: pre-wrap; } }";
     }
 }

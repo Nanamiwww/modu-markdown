@@ -31,7 +31,9 @@ namespace CodexMarkdownReader.UI
             bool ctrl = (modifiers & ModifierKeys.Control) != 0;
             bool shift = (modifiers & ModifierKeys.Shift) != 0;
             bool alt = (modifiers & ModifierKeys.Alt) != 0;
+            if (e.Key == Key.ImeProcessed && !ctrl && !alt) return;
             Key key = RealKey(e);
+            if (key == Key.F10 && !shift && !ctrl && !alt) { ShowMainMenu(moreButton); e.Handled = true; return; }
 
             if (alt && !ctrl && (key == Key.Left || key == Key.Right))
             {
@@ -43,6 +45,12 @@ namespace CodexMarkdownReader.UI
             {
                 switch (key)
                 {
+                    case Key.Tab:
+                        if (source.IsKeyboardFocusWithin && IndentSelection(shift)) e.Handled = true;
+                        return;
+                    case Key.Enter:
+                        if (!shift && source.IsKeyboardFocusWithin && ContinueList()) e.Handled = true;
+                        return;
                     case Key.F6: CycleFocus(shift); e.Handled = true; return;
                     case Key.F3: StepFind(shift ? -1 : 1); e.Handled = true; return;
                     case Key.F5: ReloadFromDisk(); e.Handled = true; return;
@@ -64,6 +72,12 @@ namespace CodexMarkdownReader.UI
                     break;
                 case Key.S: SaveDocument(shift); break;
                 case Key.F: OpenFindBar(); break;
+                case Key.H: OpenReplace(); break;
+                case Key.B: case Key.I: case Key.K:
+                    if (!source.IsKeyboardFocusWithin) return;
+                    if (key == Key.K) WrapSelection("[", "](https://)");
+                    else WrapSelection(key == Key.B ? "**" : "*", key == Key.B ? "**" : "*");
+                    break;
                 case Key.P: PrintDocument(); break;
                 case Key.E:
                     if (!shift) return;
@@ -198,6 +212,7 @@ namespace CodexMarkdownReader.UI
             menu.Items.Add(print);
             menu.Items.Add(new Separator());
 
+            menu.Items.Add(Item("查找与替换…", "Ctrl+H", OpenReplace));
             MenuItem view = Item("视图", null, null);
             view.Icon = MenuIcon(Icons.Split);
             view.Items.Add(CheckItem("源码", "Ctrl+1", viewMode == ViewMode.Source, delegate { SetViewMode(ViewMode.Source); }));
@@ -205,6 +220,13 @@ namespace CodexMarkdownReader.UI
             view.Items.Add(CheckItem("预览", "Ctrl+3", viewMode == ViewMode.Preview, delegate { SetViewMode(ViewMode.Preview); }));
             view.Items.Add(new Separator());
             view.Items.Add(CheckItem("侧栏", "Ctrl+Shift+O", settings.SidebarVisible, delegate { settings.SidebarVisible = !settings.SidebarVisible; ApplySidebarVisibility(); SharedSettingsChanged(); }));
+            view.Items.Add(CheckItem("显示源码行号", null, settings.LineNumbers, delegate { settings.LineNumbers = !settings.LineNumbers; ApplySourceOptions(); SharedSettingsChanged(); }));
+            view.Items.Add(CheckItem("源码自动换行", null, settings.WrapSource, delegate
+            {
+                settings.WrapSource = !settings.WrapSource;
+                ApplySourceOptions();
+                SharedSettingsChanged();
+            }));
             view.Items.Add(CheckItem("同步滚动", null, settings.SyncScroll, delegate { settings.SyncScroll = !settings.SyncScroll; settings.Save(); SetStatus(settings.SyncScroll ? "同步滚动已开启" : "同步滚动已关闭", true); }));
             view.Items.Add(new Separator());
             view.Items.Add(Item("放大", "Ctrl+=", delegate { StepZoom(1); }));
@@ -232,7 +254,17 @@ namespace CodexMarkdownReader.UI
             menu.Items.Add(new Separator());
 
             menu.Items.Add(CheckItem("启动时打开上次的文件", null, settings.OpenLastFileOnStartup, delegate { settings.OpenLastFileOnStartup = !settings.OpenLastFileOnStartup; settings.Save(); }));
+            menu.Items.Add(Item("数据存储与临时会话…", null, ShowStorage));
             menu.Items.Add(Item("设置 Markdown 默认应用…", null, OpenDefaultAppsSettings));
+            menu.Items.Add(Item("取消当前程序的注册…", null, delegate
+            {
+                if (ThemedDialog.Show(this, "取消当前程序的注册？", "将移除当前这份墨读的打开方式。文件和草稿会保留。", DialogIcon.Question,
+                    new string[] { "取消注册", "返回" }, 1, 1) != 0) return;
+                string message;
+                bool ok = DefaultAppIntegration.Unregister(out message);
+                if (ok) { settings.SuppressDefaultAppReminder = true; settings.Save(); }
+                ThemedDialog.Inform(this, "默认应用", message, ok ? DialogIcon.Info : DialogIcon.Warning);
+            }));
             MenuItem keys = Item("快捷键一览", null, ShowShortcuts);
             keys.Icon = MenuIcon(Icons.Keyboard);
             menu.Items.Add(keys);
@@ -274,6 +306,11 @@ namespace CodexMarkdownReader.UI
             menu.Items.Add(CheckItem("UTF-8（带 BOM）", null, format.CodePage == 65001 && format.Bom, delegate { SetSaveEncoding(65001, true); }));
             menu.Items.Add(CheckItem("GBK（简体中文 ANSI）", null, format.CodePage == 936, delegate { SetSaveEncoding(936, false); }));
             menu.Items.Add(CheckItem("GB18030", null, format.CodePage == 54936, delegate { SetSaveEncoding(54936, false); }));
+            foreach (int cp in new int[] { 1201, 12000, 12001 })
+            {
+                int code = cp;
+                menu.Items.Add(CheckItem(new TextFormat { CodePage = code }.EncodingLabel, null, format.CodePage == code, delegate { SetSaveEncoding(code, true); }));
+            }
             menu.Items.Add(CheckItem("UTF-16 LE", null, format.CodePage == 1200, delegate { SetSaveEncoding(1200, true); }));
             menu.Items.Add(new Separator());
             MenuItem endings = Item("换行符", null, null);
@@ -286,6 +323,11 @@ namespace CodexMarkdownReader.UI
             reopen.Items.Add(Item("GBK", null, delegate { ReopenWithEncoding(936); }));
             reopen.Items.Add(Item("GB18030", null, delegate { ReopenWithEncoding(54936); }));
             reopen.Items.Add(Item("Big5（繁体中文）", null, delegate { ReopenWithEncoding(950); }));
+            foreach (int cp in new int[] { 1201, 12000, 12001, 932, 1252 })
+            {
+                int code = cp;
+                reopen.Items.Add(Item(new TextFormat { CodePage = code }.EncodingLabel, null, delegate { ReopenWithEncoding(code); }));
+            }
             reopen.Items.Add(Item("UTF-16 LE", null, delegate { ReopenWithEncoding(1200); }));
             menu.Items.Add(reopen);
             ShowMenu(menu, encodingButton, PlacementMode.Top);
@@ -297,6 +339,9 @@ namespace CodexMarkdownReader.UI
             {
                 { "打开 / 保存 / 另存为", "Ctrl+O / Ctrl+S / Ctrl+Shift+S" },
                 { "新建 / 新建窗口", "Ctrl+N / Ctrl+Shift+N" },
+                { "查找和替换", "Ctrl+H" },
+                { "加粗 / 斜体 / 链接", "Ctrl+B / I / K" },
+                { "多行缩进 / 减少缩进", "Tab / Shift+Tab" },
                 { "查找 / 下一个 / 上一个", "Ctrl+F / F3 / Shift+F3" },
                 { "源码 / 分栏 / 预览", "Ctrl+1 / Ctrl+2 / Ctrl+3" },
                 { "显示或隐藏侧栏（大纲）", "Ctrl+Shift+O" },
@@ -363,8 +408,33 @@ namespace CodexMarkdownReader.UI
             if (dialog.Result == 0) OpenDefaultAppsSettings();
         }
 
+        private void ShowStorage()
+        {
+            string mode = AppSettings.PrivateSession ? "临时会话，不写入最近文件、设置和草稿。" :
+                "设置、最近文件、阅读位置与草稿保存在此目录。\n" + AppSettings.DataDirectory +
+                "\n\n默认使用本机数据。在程序目录放置 portable.flag，或以 --portable 启动，即可使用旁边的 data 文件夹。也可用 --data-dir 指定位置。不同目录中的草稿独立保留。";
+            mode += "\n\n临时会话不会写入自动草稿或历史。关闭前请保存文件。";
+            int answer = ThemedDialog.Show(this, "数据存储", mode, DialogIcon.Info,
+                new string[] { "新开临时会话", "清除最近记录", "关闭" }, 2, 2);
+            if (answer == 0)
+            {
+                try { Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetEntryAssembly().Location, "--private") { UseShellExecute = false }); }
+                catch (Exception ex) { SetStatus(ex.Message, true); }
+            }
+            if (answer == 1 && ThemedDialog.Show(this, "清除最近记录？", "移除本配置中的最近文件和上次打开路径，文档和自动草稿保留。", DialogIcon.Question,
+                new string[] { "清除", "取消" }, 1, 1) == 0)
+            {
+                settings.ClearRecent();
+                settings.LastFile = settings.LastDirectory = "";
+                settings.Save();
+                ReaderApp.NotifyRecentChanged();
+            }
+        }
+
         private void OpenDefaultAppsSettings()
         {
+            if (DefaultAppIntegration.IsTemporaryInstallation() && ThemedDialog.Show(this, "程序位置可能改变",
+                "建议把墨读移到固定文件夹后再注册。移动后需重新设置默认应用。", DialogIcon.Warning, new string[] { "继续", "取消" }, 1, 1) != 0) return;
             string error;
             if (!DefaultAppIntegration.RegisterAndOpenSettings(out error))
                 ThemedDialog.Inform(this, "无法打开默认应用设置", error, DialogIcon.Warning);
@@ -387,7 +457,7 @@ namespace CodexMarkdownReader.UI
             dialog.Filter = "HTML 网页 (*.html)|*.html";
             dialog.DefaultExt = ".html";
             dialog.AddExtension = true;
-            string baseName = String.IsNullOrEmpty(currentPath) ? SuggestFileName().Replace(".md", "") : Path.GetFileNameWithoutExtension(currentPath);
+            string baseName = String.IsNullOrEmpty(currentPath) ? Path.GetFileNameWithoutExtension(SuggestFileName()) : Path.GetFileNameWithoutExtension(currentPath);
             dialog.FileName = baseName + ".html";
             string folder = String.IsNullOrEmpty(currentPath) ? settings.LastDirectory : Path.GetDirectoryName(currentPath);
             if (!String.IsNullOrEmpty(folder) && Directory.Exists(folder)) dialog.InitialDirectory = folder;
@@ -396,9 +466,10 @@ namespace CodexMarkdownReader.UI
             try
             {
                 Cursor = Cursors.Wait;
-                HtmlExporter exporter = new HtmlExporter(String.IsNullOrEmpty(currentPath) ? null : Path.GetDirectoryName(currentPath), MathImageRenderer.Render);
-                string html = exporter.Export(markdown, DocumentTitle(markdown), Path.GetDirectoryName(target));
-                File.WriteAllText(target, html, new UTF8Encoding(false));
+                if (String.Equals(currentPath, target, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("请另选 HTML 文件名，不能覆盖当前文档。");
+                HtmlExporter exporter = SaveHtml(markdown, target);
+                if (exporter == null) return;
                 List<InfoAction> actions = new List<InfoAction>();
                 if (exporter.AttachmentCount > 0)
                     actions.Add(new InfoAction("附件清单", delegate { ShowExportAttachments(exporter); }));
@@ -432,8 +503,9 @@ namespace CodexMarkdownReader.UI
         {
             string name = Path.GetFileName(target);
             int remote = exporter.RemoteImageCount, missing = exporter.MissingImageCount;
-            if (remote == 0 && missing == 0 && exporter.AttachmentCount == 0) return "已导出 HTML：" + name + "（本地图片和公式已内嵌，可单独发送）";
+            if (remote == 0 && missing == 0 && exporter.AttachmentCount == 0 && exporter.SavedResources == 0) return "已导出 HTML：" + name + "（本地图片和公式已内嵌，可单独发送）";
             List<string> notes = new List<string>();
+            if (exporter.SavedResources > 0) notes.Add("请一并发送 " + exporter.ResourceDirectory + " 图片文件夹（" + exporter.SavedResources + " 张图片）");
             if (exporter.AttachmentCount > 0) notes.Add(exporter.AttachmentCount.ToString(CultureInfo.InvariantCulture) + " 个本地附件需随 HTML 发送，详见附件清单");
             if (remote > 0) notes.Add(remote.ToString(CultureInfo.InvariantCulture) + " 张网络图片未内嵌，以链接形式保留");
             if (missing > 0) notes.Add(missing.ToString(CultureInfo.InvariantCulture) + " 张图片找不到或无法内嵌");
@@ -452,10 +524,15 @@ namespace CodexMarkdownReader.UI
                 PreviewRenderOptions options = new PreviewRenderOptions();
                 options.Palette = Palette.Create(false);
                 options.PrintMode = true;
+                options.PrintWidth = Math.Max(1, dialog.PrintableAreaWidth - Math.Min(144, dialog.PrintableAreaWidth * 0.18) - 2);
+                options.PrintHeight = Math.Max(1, dialog.PrintableAreaHeight - 160);
                 options.BaseDirectory = String.IsNullOrEmpty(currentPath) ? null : Path.GetDirectoryName(currentPath);
                 options.Images = ReaderApp.Images;
                 options.FontSize = 13.5;
                 RenderResult result = new FlowDocumentRenderer(options).Render(markdown);
+                if (result.OversizeEquations > 0 && ThemedDialog.Show(this, "公式将缩小打印",
+                    result.OversizeEquations + " 个公式超过可用页面。可以选择横向纸张或将公式分行后再打印。", DialogIcon.Warning,
+                    new string[] { "继续打印", "取消" }, 1, 1) != 0) return;
                 FlowDocument document = result.Document;
                 double width = dialog.PrintableAreaWidth;
                 double height = dialog.PrintableAreaHeight;
@@ -544,14 +621,15 @@ namespace CodexMarkdownReader.UI
             e.Handled = true;
             List<string> files = DroppedMarkdownFiles(e.Data);
             if (files.Count == 0) return;
-            Activate();
-            if (ConfirmDiscardOrSave())
+            e.Effects = DragDropEffects.Copy;
+            Dispatcher.BeginInvoke(new Action(delegate
             {
-                NavigateToFile(files[0], null, true);
-                e.Effects = DragDropEffects.Copy;
+                if (windowClosed) return;
+                Activate();
+                if (!ConfirmDiscardOrSave() || !NavigateToFile(files[0], null, true)) return;
                 SetStatus("已通过拖拽打开 " + Path.GetFileName(files[0]), true);
-            }
-            for (int i = 1; i < files.Count; i++) ReaderApp.OpenInNewWindow(files[i], null);
+                for (int i = 1; i < files.Count; i++) ReaderApp.OpenInNewWindow(files[i], null);
+            }));
         }
 
         private void HideDragOverlay()
