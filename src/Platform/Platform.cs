@@ -20,6 +20,9 @@ internal static class DefaultAppIntegration
     private const int AssocFNotruncate = 0x20;
     private const int AssocFVerify = 0x40;
     private const int AssocENoAssociation = unchecked((int)0x80070483);
+    private const int ApplicationNotFound = unchecked((int)0x800401F5);
+    private const int FileNotFound = unchecked((int)0x80070002);
+    private const int PathNotFound = unchecked((int)0x80070003);
     private const uint ShcneAssocChanged = 0x08000000;
     private static readonly string[] MarkdownExtensions = { ".md", ".markdown" };
 
@@ -31,11 +34,27 @@ internal static class DefaultAppIntegration
 
     public static DefaultAssociationState GetMarkdownDefaultState()
     {
-        string executable;
-        bool noAssociation;
-        if (!TryQueryExecutable(".md", out executable, out noAssociation))
-            return noAssociation ? DefaultAssociationState.NotDefault : DefaultAssociationState.Unknown;
-        return SamePath(executable, CurrentExecutablePath()) ? DefaultAssociationState.Default : DefaultAssociationState.NotDefault;
+        try
+        {
+            uint length = 0;
+            int result = AssocQueryStringW(AssocFNotruncate | AssocFVerify, AssocStrExecutable, ".md", null, null, ref length);
+            if (length == 0 || length > 32768) return ClassifyAssociation(result, null, null);
+            var buffer = new StringBuilder((int)length);
+            result = AssocQueryStringW(AssocFNotruncate | AssocFVerify, AssocStrExecutable, ".md", null, buffer, ref length);
+            return ClassifyAssociation(result, buffer.ToString().Trim(), CurrentExecutablePath());
+        }
+        catch { return DefaultAssociationState.Unknown; }
+    }
+
+    internal static DefaultAssociationState ClassifyAssociation(int result, string executable, string current)
+    {
+        // Windows can remember a previous portable executable after it has moved.
+        // The length probe and the actual query can both report a missing handler.
+        if (result == AssocENoAssociation || result == ApplicationNotFound || result == FileNotFound || result == PathNotFound)
+            return DefaultAssociationState.NotDefault;
+        if (result != 0 || String.IsNullOrWhiteSpace(executable) || String.IsNullOrWhiteSpace(current))
+            return DefaultAssociationState.Unknown;
+        return SamePath(executable, current) ? DefaultAssociationState.Default : DefaultAssociationState.NotDefault;
     }
 
     internal static bool IsTemporaryInstallation()
@@ -165,26 +184,6 @@ internal static class DefaultAppIntegration
         if (TryLaunchDefaultAppsSettings()) return true;
         error = "无法打开 Windows 设置。请手动打开“设置 > 应用 > 默认应用”，搜索“墨读 Markdown”或“.md”。";
         return false;
-    }
-
-    private static bool TryQueryExecutable(string extension, out string executable, out bool noAssociation)
-    {
-        executable = null;
-        noAssociation = false;
-        try
-        {
-            uint length = 0;
-            int result = AssocQueryStringW(AssocFNotruncate | AssocFVerify, AssocStrExecutable, extension, null, null, ref length);
-            if (result == AssocENoAssociation) { noAssociation = true; return false; }
-            if (length == 0 || length > 32768) return false;
-            StringBuilder buffer = new StringBuilder((int)length);
-            result = AssocQueryStringW(AssocFNotruncate | AssocFVerify, AssocStrExecutable, extension, null, buffer, ref length);
-            if (result == AssocENoAssociation) { noAssociation = true; return false; }
-            if (result < 0) return false;
-            executable = buffer.ToString().Trim();
-            return !String.IsNullOrWhiteSpace(executable);
-        }
-        catch { return false; }
     }
 
     private static string CurrentExecutablePath()

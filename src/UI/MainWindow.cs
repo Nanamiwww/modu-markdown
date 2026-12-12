@@ -591,16 +591,13 @@ namespace CodexMarkdownReader.UI
             preview.Focusable = true;
             preview.IsTabStop = true;
             preview.IsInactiveSelectionHighlightEnabled = true;
-            Border focus = new Border { IsHitTestVisible = false, BorderThickness = new Thickness(1), Visibility = Visibility.Collapsed };
-            focus.SetResourceReference(Border.BorderBrushProperty, "Accent");
-            preview.IsKeyboardFocusWithinChanged += delegate { focus.Visibility = preview.IsKeyboardFocusWithin ? Visibility.Visible : Visibility.Collapsed; };
+            // Leave focus cues to WPF keyboard navigation. A mouse click should not outline the page.
             preview.SetResourceReference(FlowDocumentScrollViewer.SelectionBrushProperty, "Selection");
             preview.SetResourceReference(Control.BackgroundProperty, "PreviewBg");
             AutomationProperties.SetName(preview, "Markdown 预览区");
             AutomationProperties.SetAutomationId(preview, "MarkdownPreview");
-            preview.SizeChanged += delegate { UpdatePreviewPadding(); };
+            preview.SizeChanged += delegate(object sender, SizeChangedEventArgs e) { if (e.WidthChanged) UpdatePreviewPadding(); };
             previewPanel.Children.Add(preview);
-            previewPanel.Children.Add(focus);
             Grid.SetColumn(previewPanel, 3);
             contentGrid.Children.Add(previewPanel);
 
@@ -934,6 +931,7 @@ namespace CodexMarkdownReader.UI
 
         private void WindowStateChanged(object sender, EventArgs e)
         {
+            if (WindowState != WindowState.Minimized) DeferPreviewReflow();
             bool maximized = WindowState == WindowState.Maximized;
             maximizeButton.Content = Icons.CreateCaption(maximized ? Icons.CaptionRestore : Icons.CaptionMaximize);
             maximizeButton.ToolTip = maximized ? "还原" : "最大化";

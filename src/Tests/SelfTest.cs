@@ -98,6 +98,7 @@ namespace CodexMarkdownReader.Tests
                 Group("长文查找、视图切换和高亮", delegate { ReaderFindChecks(temp); });
                 Group("2.3 文件与科研排版", delegate { Content230(temp); });
                 Group("2.3 编辑、导航与隐私", delegate { Editor230(temp); });
+                Group("2.3.1 默认应用提醒与窗口切换", delegate { Window231(temp); });
             }
             finally
             {

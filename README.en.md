@@ -7,7 +7,7 @@
 
 Read and edit Markdown offline on Windows. Modu remembers where you stopped reading and previews math, chemical equations and units as you type.
 
-**[Download the Windows portable ZIP · v2.3](https://github.com/Nanamiwww/modu-markdown/releases/download/v2.3/ModuMarkdown-2.3-win.zip)** · [Release notes](https://github.com/Nanamiwww/modu-markdown/releases/tag/v2.3) · [Report an issue](https://github.com/Nanamiwww/modu-markdown/issues/new/choose)
+**[Download the Windows portable ZIP · v2.3.1](https://github.com/Nanamiwww/modu-markdown/releases/download/v2.3.1/ModuMarkdown-2.3.1-win.zip)** · [Release notes](https://github.com/Nanamiwww/modu-markdown/releases/tag/v2.3.1) · [Report an issue](https://github.com/Nanamiwww/modu-markdown/issues/new/choose)
 
 Windows 10 or 11 with .NET Framework 4.8 · **Chinese interface** · No installer
 
@@ -48,7 +48,11 @@ $$\int_0^1 x^2\,dx = \frac{1}{3}$$
 
 Modu supports a subset of LaTeX, including matrices, aligned equations, references and common scientific notation. If the preview shows the source of an unsupported formula, hover over it to see why. [More examples](https://github.com/Nanamiwww/modu-markdown/blob/main/samples/科研公式示例.md?plain=1)
 
-## Editing in v2.3
+## What’s new in v2.3.1
+
+The default-app prompt now appears when Windows points to a missing copy of Modu. Clicking blank space in the preview no longer draws a green border. Maximizing or restoring the window reuses the text layout when the reading width stays the same.
+
+## Editing
 
 Use `Ctrl+H` to replace text, with optional regular expressions and whole-word matching. You can undo a batch replacement with `Ctrl+Z`. Click a task box in the preview to update its source, or right-click an equation to copy the LaTeX or image.
 
@@ -60,7 +64,7 @@ Use `Ctrl+H` to replace text, with optional regular expressions and whole-word m
 
 ## Verification and feedback
 
-Compare `Get-FileHash .\ModuMarkdown-2.3-win.zip -Algorithm SHA256` in PowerShell with [SHA256SUMS.txt](https://github.com/Nanamiwww/modu-markdown/releases/download/v2.3/SHA256SUMS.txt). To build from source on Windows, run `build.cmd`. The executable and self-test report appear in `dist/`.
+Compare `Get-FileHash .\ModuMarkdown-2.3.1-win.zip -Algorithm SHA256` in PowerShell with [SHA256SUMS.txt](https://github.com/Nanamiwww/modu-markdown/releases/download/v2.3.1/SHA256SUMS.txt). To build from source on Windows, run `build.cmd`. The executable and self-test report appear in `dist/`.
 
 [Report a bug](https://github.com/Nanamiwww/modu-markdown/issues/new?template=01-bug.yml) · [Report a formula issue](https://github.com/Nanamiwww/modu-markdown/issues/new?template=02-formula.yml) · [Suggest a feature](https://github.com/Nanamiwww/modu-markdown/issues/new?template=03-feature.yml) · [User guide in Chinese](使用说明.md)
 

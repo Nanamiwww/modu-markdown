@@ -256,6 +256,13 @@ namespace CodexMarkdownReader.UI
             menu.Items.Add(CheckItem("启动时打开上次的文件", null, settings.OpenLastFileOnStartup, delegate { settings.OpenLastFileOnStartup = !settings.OpenLastFileOnStartup; settings.Save(); }));
             menu.Items.Add(Item("数据存储与临时会话…", null, ShowStorage));
             menu.Items.Add(Item("设置 Markdown 默认应用…", null, OpenDefaultAppsSettings));
+            if (!AppSettings.PrivateSession && settings.SuppressDefaultAppReminder)
+                menu.Items.Add(Item("恢复默认应用提醒", null, delegate
+                {
+                    settings.SuppressDefaultAppReminder = false;
+                    settings.Save();
+                    SetStatus("已恢复提醒。下次启动时会检查 .md 的默认打开方式。", true);
+                }));
             menu.Items.Add(Item("取消当前程序的注册…", null, delegate
             {
                 if (ThemedDialog.Show(this, "取消当前程序的注册？", "将移除当前这份墨读的打开方式。文件和草稿会保留。", DialogIcon.Question,
@@ -393,11 +400,11 @@ namespace CodexMarkdownReader.UI
 
         private void CheckDefaultAppReminder()
         {
-            if (defaultAppPromptShown || settings.SuppressDefaultAppReminder) return;
+            if (windowClosed || defaultAppPromptShown || settings.SuppressDefaultAppReminder || AppSettings.PrivateSession) return;
             if (DefaultAppIntegration.GetMarkdownDefaultState() != DefaultAssociationState.NotDefault) return;
             defaultAppPromptShown = true;
             ThemedDialog dialog = new ThemedDialog(this, "默认应用", "将墨读设为 Markdown 默认应用？",
-                "检测到 .md 当前不是由墨读打开。继续后会打开 Windows“默认应用”设置页，请选择 .md，再选择“墨读 Markdown”完成确认。\n\n最终更改只由 Windows 完成。移动便携程序或更换 U 盘盘符后，需要重新设置一次。",
+                "当前这份墨读还不是 .md 文件的默认应用。若刚升级或移动过程序，原来的打开方式可能已失效。\n\n继续后，请在 Windows“默认应用”中选择 .md，再选择“墨读 Markdown”并确认。",
                 null, DialogIcon.Question, new string[] { "打开默认应用设置", "暂不" }, 0, 1, "不再提醒", null);
             dialog.ShowDialog();
             if (dialog.IsChecked)
