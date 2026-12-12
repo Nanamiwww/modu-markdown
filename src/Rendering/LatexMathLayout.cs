@@ -179,10 +179,15 @@ namespace CodexMarkdownReader.Rendering
         private void CollectLabels(List<KeyValuePair<string, bool>> formulas)
         {
             MathContext scratch = new MathContext();
+            bool hasDefinitions = false;
             foreach (KeyValuePair<string, bool> formula in formulas)
             {
                 // A formula without commands defines nothing and labels nothing.
                 if (formula.Key.IndexOf('\\') < 0) continue;
+                // After a definition any command can emit a label. Until then ordinary formulas can be skipped.
+                if (!hasDefinitions && !TexSource.MayDefineMacros(formula.Key) &&
+                    formula.Key.IndexOf("\\label", StringComparison.Ordinal) < 0) continue;
+                if (!hasDefinitions && TexSource.MayDefineMacros(formula.Key)) hasDefinitions = true;
                 LatexMathLayout layout = new LatexMathLayout(formula.Key, Brushes.Black, formula.Value, scratch);
                 try
                 {

@@ -69,6 +69,7 @@ namespace CodexMarkdownReader.UI
             Palette p = new Palette(dark, false);
             string[,] table = dark ? DarkColors : LightColors;
             for (int i = 0; i < table.GetLength(0); i++) p.Set(table[i, 0], table[i, 1]);
+            p.Set("HoverText", p.ColorOf("Text"));
             return p;
         }
 
@@ -91,7 +92,12 @@ namespace CodexMarkdownReader.UI
             p.Set("Faint", gray);
             foreach (string key in new string[] { "Accent", "AccentHover", "Hover", "Pressed", "AccentSoft", "Selection", "ScrollThumbHover", "ScrollThumbActive", "FindMatch", "FindCurrent", "MarkBg" })
                 p.Set(key, highlight);
+            p.Set("HoverText", highlightText);
             p.Set("AccentText", highlightText);
+            p.Set("OnAccent", highlightText);
+            p.Set("CloseHover", highlight);
+            foreach (string key in new string[] { "AlertNote", "AlertTip", "AlertImportant", "AlertWarning", "AlertCaution" }) p.Set(key, text);
+            p.Set("MarkBg", window);
             p.Set("Link", hot);
             return p;
         }

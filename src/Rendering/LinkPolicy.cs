@@ -61,6 +61,7 @@ namespace CodexMarkdownReader.Rendering
         {
             ".exe", ".com", ".cmd", ".bat", ".ps1", ".psm1", ".psd1", ".ps1xml", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".wsc", ".ws",
             ".hta", ".scr", ".cpl", ".msi", ".msp", ".mst", ".lnk", ".url", ".scf", ".reg", ".pif", ".application", ".appref-ms",
+            ".iso", ".vhd", ".vhdx", ".jnlp", ".theme", ".themepack", ".deskthemepack",
             ".gadget", ".msc", ".jar", ".py", ".pyw", ".pyc", ".pyo", ".pyz", ".pyzw", ".settingcontent-ms", ".library-ms", ".search-ms",
             ".searchconnector-ms", ".diagcab", ".appx", ".appxbundle", ".msix", ".msixbundle", ".inf", ".chm", ".hlp", ".sct", ".xll",
             ".iqy", ".slk", ".ade", ".adp", ".mde", ".mda", ".accde", ".vb", ".shb", ".shs", ".xbap", ".website", ".rdp", ".sys", ".dll", ".ocx"
@@ -68,15 +69,15 @@ namespace CodexMarkdownReader.Rendering
 
         private static readonly HashSet<string> SafeExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            ".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".txt", ".log", ".csv", ".tsv", ".json", ".jsonl", ".xml", ".yaml", ".yml", ".toml", ".ini",
-            ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".ico", ".svg", ".heic", ".avif",
+            ".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".txt", ".log", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".ini",
+            ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".ico", ".heic", ".avif",
             ".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".mp4", ".mkv", ".mov", ".avi", ".wmv", ".webm",
             // Legacy Office (.doc .xls .ppt), OpenDocument and RTF files can carry macros or embedded objects:
             // they are not listed here, so they are opened only after confirmation.
             ".docx", ".xlsx", ".pptx", ".epub", ".vsdx",
             ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz",
-            ".html", ".htm", ".css", ".tex", ".bib", ".ris", ".c", ".h", ".cpp", ".hpp", ".cc", ".cs", ".java", ".kt", ".go", ".rs", ".ts", ".tsx",
-            ".jsx", ".vue", ".swift", ".m", ".r", ".jl", ".sql", ".ipynb", ".mat", ".opju", ".opj", ".cif", ".mol", ".sdf", ".xyz", ".pdb", ".dat", ".spe", ".h5", ".nc",
+            ".css", ".tex", ".bib", ".ris", ".c", ".h", ".cpp", ".hpp", ".cc", ".cs", ".java", ".kt", ".go", ".rs", ".ts", ".tsx",
+            ".jsx", ".vue", ".swift", ".m", ".r", ".jl", ".sql", ".mat", ".opju", ".opj", ".cif", ".mol", ".sdf", ".xyz", ".pdb", ".dat", ".spe", ".h5", ".nc",
             // Research data: structures, reactions, spectra, quantum-chemistry input/output, sequences, mass spectrometry.
             ".mol2", ".cml", ".rxn", ".smi", ".cdx", ".cdxml", ".jdx", ".dx", ".jcamp", ".mnova", ".spc", ".cube", ".fchk", ".gjf", ".out",
             ".fasta", ".fa", ".gb", ".mzml", ".mzxml", ".pzfx"
@@ -188,7 +189,7 @@ namespace CodexMarkdownReader.Rendering
         {
             target.Path = path;
             target.Fragment = String.IsNullOrEmpty(fragment) ? null : fragment;
-            if (IsDevicePath(path)) { target.Kind = LinkKind.Blocked; return target; }
+            if (!IsOrdinaryPath(path)) { target.Kind = LinkKind.Blocked; return target; }
             if (Directory.Exists(path))
             {
                 target.Kind = LinkKind.LocalDirectory;
@@ -208,6 +209,29 @@ namespace CodexMarkdownReader.Rendering
         internal static bool IsDevicePath(string path)
         {
             return String.IsNullOrWhiteSpace(path) || path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal);
+        }
+
+        // Only follow ordinary local paths when resolving a document's resources.
+        internal static bool IsOrdinaryPath(string path)
+        {
+            if (IsDevicePath(path) || path.IndexOf('\u202e') >= 0) return false;
+            try
+            {
+                string root = System.IO.Path.GetPathRoot(path);
+                if (root.Length != 3 || path.IndexOf(':', 2) >= 0) return false;
+                string current = root;
+                foreach (string part in path.Substring(root.Length).Split('\\'))
+                {
+                    if (part.Length == 0) continue;
+                    if (Regex.IsMatch(part, @"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return false;
+                    current = System.IO.Path.Combine(current, part);
+                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return false;
+                }
+                return true;
+            }
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return true; }
+            catch (Exception) { return false; }
         }
 
         private static string SafeUnescape(string value)
@@ -252,7 +276,7 @@ namespace CodexMarkdownReader.Rendering
                 if (String.IsNullOrEmpty(candidate)) return false;
                 string full = System.IO.Path.GetFullPath(candidate);
                 // ClassifyLocal blocks network and device paths without touching the file system.
-                if (IsDevicePath(full)) { path = full; return true; }
+                if (!IsOrdinaryPath(full)) { path = full; return true; }
                 if (!File.Exists(full) && !Directory.Exists(full)) return false;
                 path = full;
                 return true;

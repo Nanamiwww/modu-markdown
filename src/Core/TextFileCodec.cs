@@ -35,10 +35,10 @@ namespace CodexMarkdownReader.Core
             return copy;
         }
 
-        /// <summary>UTF-8 and BOM-marked UTF-16 are recognised again when the file is read; other encodings are not.</summary>
+        /// <summary>UTF-8 and BOM-marked UTF-16/32 are recognised again when the file is read; other encodings are not.</summary>
         public bool IsSelfIdentifying
         {
-            get { return CodePage == 65001 || (Bom && (CodePage == 1200 || CodePage == 1201)); }
+            get { return CodePage == 65001 || (Bom && (CodePage == 1200 || CodePage == 1201 || CodePage == 12000 || CodePage == 12001)); }
         }
 
         public bool SameStorage(TextFormat other)
@@ -55,6 +55,8 @@ namespace CodexMarkdownReader.Core
                     case 65001: return Bom ? "UTF-8 BOM" : "UTF-8";
                     case 1200: return "UTF-16 LE";
                     case 1201: return "UTF-16 BE";
+                    case 12000: return "UTF-32 LE";
+                    case 12001: return "UTF-32 BE";
                     case 936: return "GBK";
                     case 54936: return "GB18030";
                     case 950: return "Big5";
@@ -102,7 +104,14 @@ namespace CodexMarkdownReader.Core
             bool lossy = false;
             if (forcedCodePage == 0)
             {
-                if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+                int unicode = DetectUnicode(bytes);
+                if (unicode != 0)
+                {
+                    format.CodePage = unicode;
+                    format.Bom = unicode >= 12000;
+                    text = DecodeChecked(StrictEncoding(unicode), Encoding.GetEncoding(unicode), bytes, format.Bom ? 4 : 0, ref lossy);
+                }
+                else if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
                 {
                     format.CodePage = 65001; format.Bom = true;
                     text = DecodeChecked(new UTF8Encoding(false, true), new UTF8Encoding(false, false), bytes, 3, ref lossy);
@@ -150,7 +159,8 @@ namespace CodexMarkdownReader.Core
                 }
                 text = DecodeChecked(StrictEncoding(forcedCodePage), encoding, bytes, skip, ref lossy);
             }
-            format.LossyDecode = lossy;
+            // NUL is not expected in a text document. Keep the overwrite guard for ambiguous input.
+            format.LossyDecode = lossy || text.IndexOf('\0') >= 0;
 
             int crlf = 0, lf = 0, cr = 0;
             for (int i = 0; i < text.Length; i++)
@@ -188,6 +198,22 @@ namespace CodexMarkdownReader.Core
             }
         }
 
+        private static int DetectUnicode(byte[] data)
+        {
+            if (data.Length < 4) return 0;
+            if (data[0] == 255 && data[1] == 254 && data[2] == 0 && data[3] == 0) return 12000;
+            if (data[0] == 0 && data[1] == 0 && data[2] == 254 && data[3] == 255) return 12001;
+            if (data.Length % 2 != 0 || data[0] >= 0xEF) return 0;
+            int pairs = Math.Min(2048, data.Length / 2), le = 0, be = 0;
+            for (int i = 0; i < pairs * 2; i += 2)
+            {
+                if (data[i] == 0 && data[i+1] == 0) return 0;
+                if (data[i] == 0 && data[i+1] < 128) be++;
+                if (data[i+1] == 0 && data[i] < 128) le++;
+            }
+            return be == 0 && le * 4 >= 3 * pairs ? 1200 : le == 0 && be * 4 >= 3 * pairs ? 1201 : 0;
+        }
+
         private static Encoding StrictEncoding(int codePage)
         {
             if (codePage == 65001) return new UTF8Encoding(false, true);
@@ -199,14 +225,32 @@ namespace CodexMarkdownReader.Core
         public static string NormalizeToCrLf(string text)
         {
             if (String.IsNullOrEmpty(text)) return text ?? "";
-            return text.Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "\r\n");
+            return NormalizeLines(text, LineEnding.CrLf);
+        }
+
+        private static string NormalizeLines(string text, LineEnding mode)
+        {
+            string ending = mode == LineEnding.CrLf ? "\r\n" : mode == LineEnding.Cr ? "\r" : "\n";
+            StringBuilder builder = null;
+            int from = 0;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] != '\r' && text[i] != '\n') continue;
+                int n = text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n' ? 2 : 1;
+                if (n != ending.Length || text[i] != ending[0])
+                {
+                    if (builder == null) builder = new StringBuilder(text.Length);
+                    builder.Append(text, from, i - from).Append(ending);
+                    from = i + n;
+                }
+                i += n - 1;
+            }
+            return builder == null ? text : builder.Append(text, from, text.Length - from).ToString();
         }
 
         public static byte[] Encode(string text, TextFormat format)
         {
-            string normalized = (text ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
-            if (format.LineEnding == LineEnding.CrLf) normalized = normalized.Replace("\n", "\r\n");
-            else if (format.LineEnding == LineEnding.Cr) normalized = normalized.Replace('\n', '\r');
+            string normalized = NormalizeLines(text ?? "", format.LineEnding);
 
             Encoding encoding;
             if (format.CodePage == 65001) encoding = new UTF8Encoding(false, true);
@@ -224,6 +268,7 @@ namespace CodexMarkdownReader.Core
                 if (format.CodePage == 65001) preamble = new byte[] { 0xEF, 0xBB, 0xBF };
                 else if (format.CodePage == 1200) preamble = new byte[] { 0xFF, 0xFE };
                 else if (format.CodePage == 1201) preamble = new byte[] { 0xFE, 0xFF };
+                else if (format.CodePage == 12000 || format.CodePage == 12001) preamble = Encoding.GetEncoding(format.CodePage).GetPreamble();
             }
             if (preamble.Length == 0) return body;
             byte[] combined = new byte[preamble.Length + body.Length];
@@ -249,10 +294,9 @@ namespace CodexMarkdownReader.Core
                     if (read <= 0) break;
                     offset += read;
                 }
-                if (offset == buffer.Length) return buffer;
-                byte[] trimmed = new byte[offset];
-                Buffer.BlockCopy(buffer, 0, trimmed, 0, offset);
-                return trimmed;
+                if (offset != buffer.Length || stream.Length != offset)
+                    throw new IOException("文件正在被其他程序更改，请稍后重新打开。");
+                return buffer;
             }
         }
 
@@ -268,7 +312,8 @@ namespace CodexMarkdownReader.Core
             string directory = Path.GetDirectoryName(full);
             if (String.IsNullOrEmpty(directory)) directory = Environment.CurrentDirectory;
             Directory.CreateDirectory(directory);
-            string temporary = Path.Combine(directory, "." + Path.GetFileName(full) + "." + Guid.NewGuid().ToString("N") + ".tmp");
+            string stem = full.Length < 222 && Path.GetFileName(full).Length <= 217 ? "." + Path.GetFileName(full) + "." : ".m-";
+            string temporary = Path.Combine(directory, stem + Guid.NewGuid().ToString("N").Substring(0, stem == ".m-" ? 12 : 32) + ".tmp");
             bool keepTemporary = false;
             try
             {
@@ -297,10 +342,22 @@ namespace CodexMarkdownReader.Core
         {
             // ReplaceFile can move the original away before reporting failure. Giving it a backup
             // name keeps that version recoverable even in the middle of the replacement.
-            string backup = Path.Combine(Path.GetDirectoryName(temporary), ".modu-" + Guid.NewGuid().ToString("N") + ".bak");
+            string backup = Path.Combine(Path.GetDirectoryName(temporary), ".modu-" + Guid.NewGuid().ToString("N").Substring(0, 12) + ".bak");
             try
             {
-                try { File.Replace(temporary, target, backup, true); }
+                try
+                {
+                    for (int retry = 0; ; retry++)
+                    {
+                        try { File.Replace(temporary, target, backup, true); break; }
+                        catch (IOException busy)
+                        {
+                            int code = busy.HResult & 65535;
+                            if (retry >= 3 || (code != 32 && code != 33) || File.Exists(backup) || !File.Exists(temporary)) throw;
+                            System.Threading.Thread.Sleep(25 * (retry + 1));
+                        }
+                    }
+                }
                 catch (PlatformNotSupportedException) { RenameOverExisting(temporary, target); }
                 catch (IOException ex)
                 {

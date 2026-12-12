@@ -35,7 +35,8 @@ namespace CodexMarkdownReader.Rendering
         private readonly GlyphTypeface font;
         private readonly double minOverlap;   // in em
         private readonly Dictionary<ushort, Construction> vertical;
-        private readonly Dictionary<string, Rect> inks = new Dictionary<string, Rect>(StringComparer.Ordinal);
+        private readonly Dictionary<Tuple<ushort,double>, Rect> inks = new Dictionary<Tuple<ushort,double>, Rect>();
+        private readonly Queue<Tuple<ushort,double>> inkOrder = new Queue<Tuple<ushort,double>>();
 
         private MathFontVariants(GlyphTypeface font, double minOverlap, Dictionary<ushort, Construction> vertical)
         {
@@ -102,7 +103,7 @@ namespace CodexMarkdownReader.Rendering
 
         private Rect Ink(ushort glyph, double em)
         {
-            string key = glyph.ToString(CultureInfo.InvariantCulture) + "|" + em.ToString("R", CultureInfo.InvariantCulture);
+            var key = Tuple.Create(glyph, em);
             Rect ink;
             lock (inks)
             {
@@ -112,7 +113,8 @@ namespace CodexMarkdownReader.Rendering
             ink = outline == null ? Rect.Empty : outline.Bounds;
             lock (inks)
             {
-                if (inks.Count > 4000) inks.Clear();
+                if (!inks.ContainsKey(key)) inkOrder.Enqueue(key);
+                while (inkOrder.Count > 4000) inks.Remove(inkOrder.Dequeue());
                 inks[key] = ink;
             }
             return ink;

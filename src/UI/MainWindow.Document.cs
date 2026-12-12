@@ -19,11 +19,8 @@ namespace CodexMarkdownReader.UI
     {
         private readonly DraftSession draftSession;
         private string currentPath;
-        private string savedText = "";
+        private readonly DocumentCheckpoint checkpoint = new DocumentCheckpoint();
         private TextFormat format = TextFormat.Default();
-        private TextFormat savedFormat = TextFormat.Default();
-        private string diskHash;
-        private bool fileMissing;
         private bool suppressChanges;
         private bool allowClose;
         private bool discardedOnClose;
@@ -33,7 +30,7 @@ namespace CodexMarkdownReader.UI
 
         private bool IsDirty
         {
-            get { return !String.Equals(source.Text, savedText, StringComparison.Ordinal) || !format.SameStorage(savedFormat) || (fileMissing && !String.IsNullOrEmpty(currentPath)); }
+            get { return checkpoint.Edited(source.Text, format) || (checkpoint.Missing && !String.IsNullOrEmpty(currentPath)); }
         }
 
         public string CurrentPath { get { return currentPath; } }
@@ -69,7 +66,8 @@ namespace CodexMarkdownReader.UI
                     ThemedDialog.Inform(this, "有文件无法打开", PendingStartupMessage, DialogIcon.Warning);
                     PendingStartupMessage = null;
                 }
-                if (isPrimaryWindow)
+                if (AppSettings.PrivateSession) SetStatus("临时会话，不写入设置、历史和自动草稿。请手动保存文件。", false);
+                else if (isPrimaryWindow)
                 {
                     bool recovered = OfferDraftRecovery();
                     if (!recovered) CheckDefaultAppReminder();
@@ -99,10 +97,7 @@ namespace CodexMarkdownReader.UI
             {
                 currentPath = path;
                 format = textFormat ?? TextFormat.Default();
-                savedFormat = format.Clone();
-                savedText = onDiskText ?? "";
-                diskHash = diskBytes == null ? null : TextFileCodec.Hash(diskBytes);
-                fileMissing = false;
+                checkpoint.Record(onDiskText, format, diskBytes);
                 discardedOnClose = false;
                 ReplaceTextWithoutUndo(source, text ?? "");
                 source.CaretIndex = 0;
@@ -172,7 +167,7 @@ namespace CodexMarkdownReader.UI
             if (decoded.Format.MixedLineEndings) message += "；文件混用了多种换行符，保存时将统一为 " + decoded.Format.LineEndingLabel;
             SetStatus(message, true);
             if (decoded.Format.LossyDecode)
-                ShowInfoBar(DialogIcon.Warning, "“" + Path.GetFileName(full) + "”中有不符合 " + decoded.Format.EncodingLabel + " 编码的字节，已显示为 �。直接保存会永久替换这些字节；可以先用其他编码重新打开。",
+                ShowInfoBar(DialogIcon.Warning, "“" + Path.GetFileName(full) + "”中含异常空字符或无法按 " + decoded.Format.EncodingLabel + " 解码的字节，请核对编码或另存。",
                     new InfoAction("更改编码…", delegate { ShowEncodingMenu(); }));
 
             if (!String.IsNullOrEmpty(fragment)) ScrollToAnchorWhenReady(fragment);
@@ -190,10 +185,12 @@ namespace CodexMarkdownReader.UI
             string directory = String.IsNullOrEmpty(currentPath) ? "" : Path.GetDirectoryName(currentPath);
             fileDirectoryText.Text = directory;
             fileDirectoryText.ToolTip = String.IsNullOrEmpty(currentPath) ? null : currentPath;
-            Title = (dirty ? "• " : "") + name + " — 墨读 Markdown";
+            Title = (AppSettings.PrivateSession ? "〔临时会话〕" : "") + (dirty ? "• " : "") + name + " — 墨读 Markdown";
             AutomationProperties.SetName(fileNameButton, "文件操作：" + name + (dirty ? "，有未保存的更改" : ""));
             if (!statusTimer.IsEnabled) RefreshDirtyStatus();
         }
+
+        internal void ReportSettingsFailure() { SetStatus("偏好设置暂未写入，下次更改时将重试。", true); }
 
         private void SourceTextChanged(object sender, TextChangedEventArgs e)
         {
@@ -203,8 +200,11 @@ namespace CodexMarkdownReader.UI
             if (startPage.Visibility == Visibility.Visible) ShowStartPage(false);
             UpdateDirtyState();
             ScheduleRender();
-            draftTimer.Stop(); draftTimer.Start();
-            if (!draftDeadlineTimer.IsEnabled) draftDeadlineTimer.Start();
+            if (!AppSettings.PrivateSession)
+            {
+                draftTimer.Stop(); draftTimer.Start();
+                if (!draftDeadlineTimer.IsEnabled) draftDeadlineTimer.Start();
+            }
             metricsTimer.Stop(); metricsTimer.Start();
             if (findBar.Visibility == Visibility.Visible) InvalidateFindResults();
         }
@@ -226,14 +226,14 @@ namespace CodexMarkdownReader.UI
         {
             OpenFileDialog dialog = new OpenFileDialog();
             dialog.Title = "打开 Markdown";
-            dialog.Filter = "Markdown 文件 (*.md;*.markdown;*.mdown;*.mkd)|*.md;*.markdown;*.mdown;*.mkd|文本文件 (*.txt)|*.txt|所有文件 (*.*)|*.*";
+            dialog.Filter = "Markdown 文件 (*.md;*.markdown;*.mdown;*.mkd;*.mkdn)|*.md;*.markdown;*.mdown;*.mkd;*.mkdn|文本文件 (*.txt)|*.txt|所有文件 (*.*)|*.*";
             dialog.Multiselect = true;
             string folder = !String.IsNullOrEmpty(currentPath) ? Path.GetDirectoryName(currentPath) : settings.LastDirectory;
             if (!String.IsNullOrEmpty(folder) && Directory.Exists(folder)) dialog.InitialDirectory = folder;
             if (dialog.ShowDialog(this) != true) return;
             string[] files = dialog.FileNames;
             if (files.Length == 0) return;
-            if (ConfirmDiscardOrSave()) NavigateToFile(files[0], null, true);
+            if (!ConfirmDiscardOrSave() || !NavigateToFile(files[0], null, true)) return;
             for (int i = 1; i < files.Length; i++) ReaderApp.OpenInNewWindow(files[i], null);
         }
 
@@ -300,21 +300,18 @@ namespace CodexMarkdownReader.UI
                 return false;
             }
 
-            diskHash = TextFileCodec.Hash(bytes);
             string previousDirectory = String.IsNullOrEmpty(currentPath) ? null : Path.GetDirectoryName(currentPath);
             bool pathChanged = !String.Equals(full, currentPath, StringComparison.OrdinalIgnoreCase);
             if (pathChanged) SaveReadingPosition();
             currentPath = full;
-            savedText = source.Text;
             // The file is now stored in this encoding. Detect it again next time when that is reliable;
             // otherwise keep reading it with the encoding the user picked (to open it or to save it).
-            bool encodingPicked = format.ReadCodePage != 0 || savedFormat == null || format.CodePage != savedFormat.CodePage;
+            bool encodingPicked = format.ReadCodePage != 0 || checkpoint.Format == null || format.CodePage != checkpoint.Format.CodePage;
             format.ReadCodePage = format.IsSelfIdentifying || !encodingPicked ? 0 : format.CodePage;
             format.DecodedWithFallback = false;
             format.MixedLineEndings = false;
             format.LossyDecode = false;
-            savedFormat = format.Clone();
-            fileMissing = false;
+            checkpoint.Record(source.Text, format, bytes);
             settings.SetLastDocument(full);
             settings.AddRecent(full);
             settings.Save();
@@ -339,7 +336,7 @@ namespace CodexMarkdownReader.UI
         /// </summary>
         private int ConfirmOverwrite(string target)
         {
-            string expected = diskHash;
+            string expected = checkpoint.Hash;
             bool lossyConfirmed = false;
             while (File.Exists(target))
             {
@@ -381,7 +378,7 @@ namespace CodexMarkdownReader.UI
         private int ConfirmLossyOverwrite()
         {
             if (!format.LossyDecode) return 0;
-            return ThemedDialog.Show(this, "文件中有无法解码的字节", "打开时有部分字节不符合 " + format.EncodingLabel + " 编码，已显示为 �。保存到原文件会把这些字节永久替换掉。\n可以先用“用其他编码重新打开”找到正确的编码，或者另存为新文件。",
+            return ThemedDialog.Show(this, "文件中有无法解码的字节", "文件含异常空字符或无法按 " + format.EncodingLabel + " 解码的字节。直接覆盖可能损坏原文。\n可以先用“用其他编码重新打开”找到正确的编码，或者另存为新文件。",
                 DialogIcon.Warning, new string[] { "仍然保存", "另存为…", "取消" }, 2, 2);
         }
 
@@ -394,6 +391,10 @@ namespace CodexMarkdownReader.UI
             foreach (char c in heading.Trim()) builder.Append(Array.IndexOf(invalid, c) >= 0 ? '_' : c);
             string name = builder.ToString();
             if (name.Length > 60) name = name.Substring(0, 60);
+            name = name.TrimEnd(' ', '.');
+            if (name.Length == 0) name = "未命名";
+            if (System.Text.RegularExpressions.Regex.IsMatch(name, @"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                name = "_" + name;
             return name + ".md";
         }
 
@@ -462,7 +463,7 @@ namespace CodexMarkdownReader.UI
         /// </summary>
         private bool WriteDraft()
         {
-            return draftSession.Save(currentPath, source.Text, format, String.IsNullOrEmpty(currentPath) ? null : diskHash);
+            return draftSession.Save(currentPath, source.Text, format, String.IsNullOrEmpty(currentPath) ? null : checkpoint.Hash);
         }
 
         private void StopDraftTimers()
@@ -474,6 +475,7 @@ namespace CodexMarkdownReader.UI
         private void SaveDraftIfDirty()
         {
             StopDraftTimers();
+            if (AppSettings.PrivateSession) return;
             if (IsDirty && !discardedOnClose)
             {
                 if (WriteDraft()) ReleaseRecoveredDraft(true);
@@ -643,12 +645,12 @@ namespace CodexMarkdownReader.UI
             ResetDocument(draft.Text, path, textFormat, disk, bytes);
             // Compare with how the file is stored on disk, so a draft that only changed the encoding or the line
             // endings still counts as unsaved.
-            if (diskFormat != null) savedFormat = diskFormat.Clone();
+            if (diskFormat != null) checkpoint.Format = diskFormat.Clone();
             // The edits are based on the version recorded in the draft, not on whatever is on disk now; a change made
             // by another program in between is then caught when saving. Unknown for drafts from older versions:
             // saving over the file asks first.
-            if (path != null) diskHash = draft.BaseHash;
-            fileMissing = missing;
+            if (path != null) checkpoint.Hash = draft.BaseHash;
+            checkpoint.Missing = missing;
             ShowStartPage(false);
             // Take ownership: write this window's draft first, and remove the old one only once that worked.
             ReleaseRecoveredDraft(false);
@@ -700,11 +702,12 @@ namespace CodexMarkdownReader.UI
                 watcher.Renamed += delegate { Dispatcher.BeginInvoke(new Action(ScheduleExternalCheck)); };
                 watcher.EnableRaisingEvents = true;
             }
-            catch { watcher = null; }
+            catch { if (watcher != null) watcher.Dispose(); watcher = null; }
         }
 
         private void ScheduleExternalCheck()
         {
+            if (windowClosed) return;
             if (externalCheckTimer == null)
             {
                 externalCheckTimer = new DispatcherTimer(DispatcherPriority.Background);
@@ -751,9 +754,9 @@ namespace CodexMarkdownReader.UI
             if (String.IsNullOrEmpty(currentPath)) return;
             if (!File.Exists(currentPath))
             {
-                if (!fileMissing)
+                if (!checkpoint.Missing)
                 {
-                    fileMissing = true;
+                    checkpoint.Missing = true;
                     UpdateDirtyState();
                     // The window now holds the only copy of the text: keep a draft right away, not only after the next edit.
                     SaveDraftIfDirty();
@@ -771,18 +774,18 @@ namespace CodexMarkdownReader.UI
                 return;
             }
             string hash = TextFileCodec.Hash(bytes);
-            if (fileMissing)
+            if (checkpoint.Missing)
             {
-                fileMissing = false;
+                checkpoint.Missing = false;
                 HideInfoBar();
-                if (!IsDirty && hash == diskHash) draftSession.Delete();
+                if (!IsDirty && hash == checkpoint.Hash) draftSession.Delete();
             }
-            if (hash == diskHash) { UpdateDirtyState(); return; }
+            if (hash == checkpoint.Hash) { UpdateDirtyState(); return; }
             // Unknown base version (a draft left by an older version): whether the file changed cannot be told, so
             // nothing is claimed here; saving over the file asks first.
-            if (diskHash == null && IsDirty) { UpdateDirtyState(); return; }
+            if (checkpoint.Hash == null && IsDirty) { UpdateDirtyState(); return; }
 
-            if (!IsDirty || String.Equals(source.Text, savedText, StringComparison.Ordinal) && format.SameStorage(savedFormat))
+            if (!IsDirty || !checkpoint.Edited(source.Text, format))
             {
                 DecodedText decoded = DecodeAgain(bytes);
                 double offset = previewScroll != null ? previewScroll.VerticalOffset : 0;
@@ -814,7 +817,7 @@ namespace CodexMarkdownReader.UI
                 }),
                 new InfoAction("保留我的版本", delegate
                 {
-                    diskHash = acknowledgedHash;
+                    checkpoint.Hash = acknowledgedHash;
                     HideInfoBar();
                     SetStatus("已保留当前内容；保存时会覆盖磁盘上的版本", true);
                 }));
@@ -1005,6 +1008,9 @@ namespace CodexMarkdownReader.UI
 
         private void WindowClosed(object sender, EventArgs e)
         {
+            windowClosed = true;
+            previewQueue.Cancel();
+            if (findTimer != null) findTimer.Stop();
             documentGeneration++;
             if (!constructed) { ReleaseRecoveredDraft(false); if (draftSession != null) draftSession.Dispose(); return; }
             CaptureSplitRatio();

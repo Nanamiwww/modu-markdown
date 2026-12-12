@@ -37,37 +37,73 @@ namespace CodexMarkdownReader.UI
         private string lastMarkdownText;
         private string outlineSignature;
 
-        private sealed class NavEntry
-        {
-            public string Path;
-            public double Offset;
-        }
-
-        private readonly List<NavEntry> backStack = new List<NavEntry>();
-        private readonly List<NavEntry> forwardStack = new List<NavEntry>();
+        private readonly NavigationHistory history = new NavigationHistory();
 
         // ------------------------------------------------------------------ rendering
 
+        private volatile bool windowClosed;
+        private readonly PreviewQueue previewQueue = new PreviewQueue();
+        private bool previewStale;
+
         private void ScheduleRender()
         {
+            previewQueue.Cancel();
+            previewStale = true;
             renderTimer.Stop();
             renderTimer.Start();
         }
 
-        private void RenderNow(bool preserveScroll)
+        // Parsing and decoding produce plain data or frozen bitmaps. WPF controls stay on the dispatcher.
+        private void QueueRender()
         {
+            if (windowClosed) return;
+            string root = currentPath == null ? null : Path.GetDirectoryName(currentPath);
+            previewQueue.Enqueue(source.Text ?? "", root, viewMode == ViewMode.Source ? null : ReaderApp.Images, Dispatcher,
+                delegate(MarkdownDocument document) { if (!windowClosed) RenderNow(true, document); });
+        }
+
+        private void RenderNow(bool preserveScroll, MarkdownDocument prepared = null)
+        {
+            renderTimer.Stop();
+            previewQueue.Cancel();
             string text = source.Text ?? "";
             Stopwatch watch = Stopwatch.StartNew();
             try
             {
                 EnsureScrollViewers();
                 double offset = preserveScroll && previewScroll != null ? previewScroll.VerticalOffset : 0;
-                MarkdownDocument markdown = MarkdownParser.Parse(text);
+                MarkdownDocument markdown = prepared ?? MarkdownParser.Parse(text);
+                if (viewMode == ViewMode.Source)
+                {
+                    previewStale = true;
+                    lastMarkdown = markdown;
+                    lastMarkdownText = text;
+                    lastRender = new RenderResult { Markdown = markdown };
+                    foreach (HeadingInfo h in markdown.Headings)
+                        lastRender.Headings.Add(new KeyValuePair<HeadingInfo, TextElement>(h, null));
+                    UpdateOutline();
+                    renderTimer.Interval = TimeSpan.FromMilliseconds(150);
+                    return;
+                }
                 PreviewRenderOptions options = new PreviewRenderOptions();
                 options.Palette = ReaderApp.Palette ?? Palette.Create(false);
                 options.BaseDirectory = String.IsNullOrEmpty(currentPath) ? null : Path.GetDirectoryName(currentPath);
                 options.Images = ReaderApp.Images;
                 options.LinkHandler = HandleLink;
+                options.Notify = delegate(string message) { SetStatus(message, true); };
+                int generation = documentGeneration;
+                options.ToggleTask = delegate(int line, bool completed)
+                {
+                    if (generation != documentGeneration || source.Text != text) { SetStatus("源码已变化，请等预览刷新后重试", true); return; }
+                    int start = LogicalLineStart(line);
+                    if (start < 0) return;
+                    int stop = text.IndexOf('\n', start);
+                    string value = text.Substring(start, (stop < 0 ? text.Length : stop) - start);
+                    var match = System.Text.RegularExpressions.Regex.Match(value, @"^[ \t>]*(?:[-*+]|\d+[.)])\s+\[([ xX])\]");
+                    if (!match.Success) return;
+                    ChangeRange(start + match.Groups[1].Index, 1, completed ? "x" : " ", false);
+                    RenderNow(true);
+                };
                 RenderResult result = new FlowDocumentRenderer(options).Render(markdown);
                 result.Document.AllowDrop = true;
                 lastRender = result;
@@ -75,7 +111,9 @@ namespace CodexMarkdownReader.UI
                 lastMarkdownText = text;
 
                 MarkProgrammaticPreviewScroll();
+                preview.HorizontalScrollBarVisibility = result.Document.MinPageWidth > 0 ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
                 preview.Document = result.Document;
+                previewStale = false;
                 UpdatePreviewPadding();
                 if (previewPanel.Visibility == Visibility.Visible)
                 {
@@ -184,6 +222,7 @@ namespace CodexMarkdownReader.UI
 
         private double ElementTop(TextElement element)
         {
+            if (element == null) return Double.NaN;
             try
             {
                 Rect rect = element.ContentStart.GetCharacterRect(LogicalDirection.Forward);
@@ -227,7 +266,7 @@ namespace CodexMarkdownReader.UI
                 }
                 catch { }
                 for (int i = 0; i < lastRender.Headings.Count; i++)
-                    if (lastRender.Headings[i].Key.SourceLine <= firstLine + 1) active = i;
+                    if (lastRender.Headings[i].Key.SourceLine <= firstLine) active = i;
             }
             else
             {
@@ -262,6 +301,7 @@ namespace CodexMarkdownReader.UI
         private bool ScrollToAnchor(string fragment)
         {
             if (lastRender == null || String.IsNullOrEmpty(fragment)) return false;
+            if (viewMode == ViewMode.Source) SetViewMode(ViewMode.Split);
             TextElement element = FindAnchor(fragment);
             if (element == null)
             {
@@ -373,12 +413,7 @@ namespace CodexMarkdownReader.UI
 
         private void PushHistory()
         {
-            NavEntry entry = new NavEntry();
-            entry.Path = currentPath;
-            entry.Offset = previewScroll != null ? previewScroll.VerticalOffset : 0;
-            backStack.Add(entry);
-            if (backStack.Count > 60) backStack.RemoveAt(0);
-            forwardStack.Clear();
+            history.Visit(CurrentEntry());
             UpdateNavigationButtons();
         }
 
@@ -387,60 +422,57 @@ namespace CodexMarkdownReader.UI
             NavEntry entry = new NavEntry();
             entry.Path = currentPath;
             entry.Offset = previewScroll != null ? previewScroll.VerticalOffset : 0;
+            entry.SourceOffset = source.VerticalOffset;
             return entry;
         }
 
-        private void NavigateToFile(string path, string fragment, bool pushHistory)
+        private bool NavigateToFile(string path, string fragment, bool pushHistory)
         {
             NavEntry previous = CurrentEntry();
-            if (LoadFile(path, 0, fragment, null))
-            {
-                if (pushHistory && (previous.Path != null || lastMarkdownText != null))
-                {
-                    backStack.Add(previous);
-                    if (backStack.Count > 60) backStack.RemoveAt(0);
-                    forwardStack.Clear();
-                }
-            }
+            bool opened = LoadFile(path, 0, fragment, null);
+            if (opened && pushHistory) history.Visit(previous);
             UpdateNavigationButtons();
+            return opened;
         }
 
-        private void NavigateBack() { NavigateHistory(backStack, forwardStack); }
-        private void NavigateForward() { NavigateHistory(forwardStack, backStack); }
+        private void NavigateBack() { NavigateHistory(true); }
+        private void NavigateForward() { NavigateHistory(false); }
 
-        private void NavigateHistory(List<NavEntry> from, List<NavEntry> to)
+        private void NavigateHistory(bool backwards)
         {
-            if (from.Count == 0) return;
-            NavEntry entry = from[from.Count - 1];
+            NavEntry entry = history.Peek(backwards);
+            if (entry == null) return;
             bool samePath = String.Equals(entry.Path, currentPath, StringComparison.OrdinalIgnoreCase);
             if (samePath)
             {
-                from.RemoveAt(from.Count - 1);
-                to.Add(CurrentEntry());
-                if (viewMode == ViewMode.Source) SetViewMode(ViewMode.Split);
-                RestorePreviewOffsetWhenReady(entry.Offset);
+                history.Complete(backwards, CurrentEntry());
+                if (viewMode == ViewMode.Source) source.ScrollToVerticalOffset(entry.SourceOffset);
+                else RestorePreviewOffsetWhenReady(entry.Offset);
                 UpdateNavigationButtons();
                 return;
             }
             if (String.IsNullOrEmpty(entry.Path) || !File.Exists(entry.Path))
             {
-                from.RemoveAt(from.Count - 1);
+                history.Complete(backwards, null);
                 UpdateNavigationButtons();
                 SetStatus("上一个位置的文件已不存在", true);
                 return;
             }
             if (!ConfirmDiscardOrSave()) return;
             NavEntry current = CurrentEntry();
-            from.RemoveAt(from.Count - 1);
-            if (LoadFile(entry.Path, 0, null, entry.Offset)) to.Add(current);
+            if (LoadFile(entry.Path, 0, null, entry.Offset))
+            {
+                history.Complete(backwards, current);
+                if (viewMode == ViewMode.Source) source.ScrollToVerticalOffset(entry.SourceOffset);
+            }
             UpdateNavigationButtons();
         }
 
         private void UpdateNavigationButtons()
         {
             if (backButton == null) return;
-            backButton.IsEnabled = backStack.Count > 0;
-            forwardButton.IsEnabled = forwardStack.Count > 0;
+            backButton.IsEnabled = history.BackCount > 0;
+            forwardButton.IsEnabled = history.ForwardCount > 0;
         }
 
         // ------------------------------------------------------------------ info bar

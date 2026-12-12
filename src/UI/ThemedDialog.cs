@@ -162,6 +162,8 @@ namespace CodexMarkdownReader.UI
             if (!String.IsNullOrEmpty(detail))
             {
                 TextBox detailBox = new TextBox();
+                detailBox.MaxHeight = Math.Min(240, SystemParameters.WorkArea.Height / 3);
+                detailBox.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
                 detailBox.Text = detail;
                 detailBox.IsReadOnly = true;
                 detailBox.TextWrapping = TextWrapping.Wrap;

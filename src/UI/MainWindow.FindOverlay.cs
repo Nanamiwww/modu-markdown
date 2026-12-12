@@ -124,9 +124,7 @@ namespace CodexMarkdownReader.UI
                         if (navigating) yield return index;
                         yield break;
                     }
-                    if (match.Box != null && !navigating)
-                        index = LowerBoundMatch(SegmentEnd(SegmentAt(findMatches[index])));
-                    else yield return index++;
+                    yield return index++;
                     continue;
                 }
 
@@ -179,8 +177,19 @@ namespace CodexMarkdownReader.UI
             {
                 FindMatch match = ResolvePreviewMatch(index);
                 Brush brush = palette[index == findIndex ? "FindCurrent" : "FindMatch"];
-                drawing.PushOpacity(index == findIndex ? 0.50 : 0.40);
-                DrawFindRange(drawing, match, brush, preview.ActualHeight);
+                if (match == null) continue;
+                drawing.PushOpacity(index == findIndex ? 0.55 : 0.66);
+                if (match.Box == null) DrawFindRange(drawing, match, brush, preview.ActualHeight);
+                else
+                {
+                    Rect start = FindEdge(match, false), end = FindEdge(match, true);
+                    if (!start.IsEmpty && !end.IsEmpty)
+                    {
+                        Rect bounds = match.Box.TransformToAncestor(preview).TransformBounds(new Rect(match.Box.RenderSize));
+                        Rect range = Rect.Intersect(Rect.Union(start, end), bounds);
+                        if (!range.IsEmpty) drawing.DrawRectangle(brush, null, range);
+                    }
+                }
                 drawing.Pop();
             }
         }
@@ -193,7 +202,7 @@ namespace CodexMarkdownReader.UI
             {
                 Rect left = start.GetCharacterRect(LogicalDirection.Forward);
                 if (left.IsEmpty || left.Top >= height) return;
-                if (!finish.IsEmpty && Math.Abs(left.Top - finish.Top) < 0.5)
+                if (!finish.IsEmpty && Math.Min(left.Bottom, finish.Bottom) - Math.Max(left.Top, finish.Top) > Math.Min(left.Height, finish.Height) * 0.35)
                 {
                     drawing.DrawRectangle(brush, null, Rect.Union(left, finish));
                     return;

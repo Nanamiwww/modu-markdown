@@ -67,7 +67,7 @@ namespace CodexMarkdownReader.UI
         {
             findOverlay = new FindOverlay(this);
             previewPanel.Children.Add(findOverlay);
-            preview.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(delegate { findOverlay.InvalidateVisual(); }));
+            preview.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(delegate { if (findBar != null && findBar.Visibility == Visibility.Visible) findOverlay.InvalidateVisual(); }));
 
             Border bar = new Border();
             bar.Visibility = Visibility.Collapsed;
@@ -95,7 +95,8 @@ namespace CodexMarkdownReader.UI
             findBox.TextChanged += delegate
             {
                 findPlaceholder.Visibility = findBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-                RecomputeFind(true);
+                if (source.Text.Length > 64000 && findBox.Text.Length > 0) { findIndex = -1; InvalidateFindResults(); }
+                else RecomputeFind(true);
             };
             findBox.PreviewKeyDown += FindBoxKeyDown;
             inputHost.Children.Add(findBox);
@@ -142,6 +143,7 @@ namespace CodexMarkdownReader.UI
             findScopeButton.Click += delegate
             {
                 findInPreview = !findInPreview;
+                if (findInPreview) replaceRow.Visibility = Visibility.Collapsed;
                 UpdateFindScope();
                 RecomputeFind(true);
             };
@@ -151,12 +153,16 @@ namespace CodexMarkdownReader.UI
             close.Width = 28; close.Height = 28;
             row.Children.Add(close);
 
-            bar.Child = row;
+            var host = new StackPanel();
+            host.Children.Add(row);
+            BuildReplaceRow(host);
+            bar.Child = host;
             return bar;
         }
 
         private void OpenFindBar()
         {
+            replaceRow.Visibility = Visibility.Collapsed;
             if (startPage.Visibility == Visibility.Visible) return;
             if (viewMode == ViewMode.Source) findInPreview = false;
             else if (viewMode == ViewMode.Preview) findInPreview = true;
@@ -179,8 +185,9 @@ namespace CodexMarkdownReader.UI
         private void CloseFindBar()
         {
             findBar.Visibility = Visibility.Collapsed;
+            replaceRow.Visibility = Visibility.Collapsed;
             ClearFindResults();
-            FocusPrimaryPane();
+            if (viewMode == ViewMode.Split && lastFocusWasPreview) preview.Focus(); else FocusPrimaryPane();
         }
 
         private void RefreshFindForView()
@@ -200,6 +207,7 @@ namespace CodexMarkdownReader.UI
 
         private void FindBoxKeyDown(object sender, KeyEventArgs e)
         {
+            if (e.Key == Key.ImeProcessed) return;
             Key key = RealKey(e);
             if (key == Key.Enter)
             {
@@ -229,6 +237,7 @@ namespace CodexMarkdownReader.UI
         private void ClearFindResults(bool keepIndex = false)
         {
             findMatches.Clear();
+            sourceMatches.Clear();
             if (!keepIndex) findIndex = -1;
             findDirty = true;
             ClearCodeSelection();
@@ -268,6 +277,7 @@ namespace CodexMarkdownReader.UI
             if (findTimer != null) findTimer.Stop();
             int previousIndex = findIndex;
             findMatches.Clear();
+            sourceMatches.Clear();
             findDirty = false;
             string query = findBox.Text;
             findLength = query.Length;
@@ -279,7 +289,8 @@ namespace CodexMarkdownReader.UI
                 findCount.Text = "";
                 return;
             }
-            CollectMatches(query);
+            if (IsReplacing) { if (!CollectSourceMatches(query)) return; }
+            else CollectMatches(query);
 
             if (findMatches.Count == 0)
             {
@@ -512,7 +523,7 @@ namespace CodexMarkdownReader.UI
             if (!findInPreview)
             {
                 int index = findMatches[findIndex];
-                source.Select(index, findLength);
+                source.Select(index, IsReplacing && findIndex < sourceMatches.Count ? sourceMatches[findIndex].Length : findLength);
                 try
                 {
                     source.UpdateLayout();

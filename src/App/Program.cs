@@ -16,9 +16,9 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("墨读 Markdown")]
 [assembly: AssemblyProduct("墨读 Markdown")]
 [assembly: AssemblyCopyright("Copyright © 2026")]
-[assembly: AssemblyVersion("2.2.0.0")]
-[assembly: AssemblyFileVersion("2.2.0.2")]
-[assembly: AssemblyInformationalVersion("2.2")]
+[assembly: AssemblyVersion("2.3.0.0")]
+[assembly: AssemblyFileVersion("2.3.0.0")]
+[assembly: AssemblyInformationalVersion("2.3")]
 [assembly: ComVisible(false)]
 
 namespace CodexMarkdownReader
@@ -29,28 +29,55 @@ namespace CodexMarkdownReader
         public static int Main(string[] args)
         {
             args = args ?? new string[0];
+            bool probe = args.Length > 1 && String.Equals(args[0], "--render-probe", StringComparison.OrdinalIgnoreCase);
             bool selfTest = args.Length > 0 && String.Equals(args[0], "--self-test", StringComparison.OrdinalIgnoreCase);
-            // Used by the self-test: renders one document in a separate process, so input that could crash cannot stop the test run.
-            if (args.Length > 1 && String.Equals(args[0], "--render-probe", StringComparison.OrdinalIgnoreCase)) return Tests.SelfTest.RenderProbe(args[1], args.Length > 2 ? args[2] : null);
             try
             {
+                // Used by the self-test: renders one document in a separate process, so input that could crash cannot stop the test run.
+                if (probe) return Tests.SelfTest.RenderProbe(args[1], args.Length > 2 ? args[2] : null);
                 if (selfTest) return Tests.SelfTest.Run(args.Length > 1 ? args[1] : null);
 
                 List<string> files = new List<string>();
                 List<string> missing = new List<string>();
-                foreach (string arg in args)
+                bool positional = false, portable = false, ephemeral = false;
+                string directory = null;
+                for (int i = 0; i < args.Length; i++)
                 {
-                    if (String.IsNullOrWhiteSpace(arg) || arg.StartsWith("--", StringComparison.Ordinal)) continue;
+                    string arg = args[i];
+                    if (String.IsNullOrWhiteSpace(arg)) continue;
+                    if (!positional && arg == "--") { positional = true; continue; }
+                    if (!positional && arg == "--private") { ephemeral = true; continue; }
+                    if (!positional && arg == "--portable") { portable = true; continue; }
+                    if (!positional && arg == "--data-dir")
+                    {
+                        if (++i >= args.Length || String.IsNullOrWhiteSpace(args[i])) throw new ArgumentException("请在 --data-dir 后指定可写入的文件夹。");
+                        directory = args[i];
+                        continue;
+                    }
                     string full;
                     try { full = Path.GetFullPath(arg); }
                     catch { missing.Add(arg); continue; }
                     if (File.Exists(full)) files.Add(full); else missing.Add(arg);
                 }
 
+                AppSettings.ConfigureStorage(directory, portable, ephemeral);
+                AppSettings.BackgroundWrites = true;
                 Application app = new Application();
                 app.ShutdownMode = ShutdownMode.OnLastWindowClose;
                 app.DispatcherUnhandledException += OnUnhandledException;
+                AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs fatal)
+                { WriteCrashLog(fatal.ExceptionObject as Exception); };
+                System.Threading.Tasks.TaskScheduler.UnobservedTaskException += delegate(object sender, System.Threading.Tasks.UnobservedTaskExceptionEventArgs problem)
+                { WriteCrashLog(problem.Exception); problem.SetObserved(); };
                 ReaderApp.Initialize(app);
+                ReaderApp.Settings.WriteFailed = delegate
+                {
+                    if (!app.Dispatcher.HasShutdownStarted) app.Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        foreach (MainWindow w in ReaderApp.MainWindows) w.ReportSettingsFailure();
+                    }));
+                };
+                app.Exit += delegate { ReaderApp.Settings.FinishWrites(); };
 
                 MainWindow first = new MainWindow(files.Count > 0 ? files[0] : null, null, true);
                 first.PendingStartupMessage = missing.Count > 0 ? "找不到以下文件：\n" + String.Join("\n", missing.ToArray()) : null;
@@ -60,25 +87,32 @@ namespace CodexMarkdownReader
             }
             catch (Exception ex)
             {
+                if (probe || selfTest) return 2;
                 WriteCrashLog(ex);
-                if (!selfTest) MessageBox.Show(ex.Message, "墨读 Markdown", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show(ex.Message, "墨读 Markdown", MessageBoxButton.OK, MessageBoxImage.Error);
                 return 2;
             }
         }
 
+        private static bool handlingError;
+        private static DateTime previousError;
         private static void OnUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
         {
-            WriteCrashLog(e.Exception);
-            // Keep unsaved work safe before anything else.
-            foreach (Window window in Application.Current.Windows)
+            if (handlingError) return;
+            handlingError = true;
+            try
             {
-                MainWindow main = window as MainWindow;
-                if (main != null) main.EmergencySaveDraft();
+                WriteCrashLog(e.Exception);
+                foreach (MainWindow w in ReaderApp.MainWindows) w.EmergencySaveDraft();
+                bool repeat = DateTime.UtcNow - previousError < TimeSpan.FromSeconds(8);
+                previousError = DateTime.UtcNow;
+                if (repeat || e.Exception is OutOfMemoryException) return;
+                ThemedDialog.Inform(null, "出现了意外错误", AppSettings.PrivateSession ?
+                    "临时会话没有自动草稿，请立即另存未保存的内容。" :
+                    "已尝试保留草稿。请尽快另存未保存的内容。技术摘要保存在本机。\n" + CrashLogPath, DialogIcon.Warning);
+                e.Handled = true;
             }
-            ThemedDialog.Inform(null, "出现了意外错误",
-                "墨读已尝试保存草稿。技术摘要已写入本机，可先查看，再决定是否发送给开发者：\n" + CrashLogPath + "\n\n" + e.Exception.Message,
-                DialogIcon.Warning);
-            e.Handled = true;
+            finally { handlingError = false; }
         }
 
         public static string CrashLogPath { get { return Path.Combine(AppSettings.DataDirectory, "diagnostics.log"); } }
@@ -105,7 +139,13 @@ namespace CodexMarkdownReader
         {
             try
             {
+                if (AppSettings.PrivateSession || ex == null) return;
                 Directory.CreateDirectory(AppSettings.DataDirectory);
+                if (File.Exists(CrashLogPath) && new FileInfo(CrashLogPath).Length > 1024 * 1024)
+                {
+                    File.Copy(CrashLogPath, CrashLogPath + ".old", true);
+                    File.WriteAllText(CrashLogPath, "", Encoding.UTF8);
+                }
                 File.AppendAllText(CrashLogPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  v" + ReaderApp.Version + "\r\n" + DiagnosticSummary(ex) + "\r\n", Encoding.UTF8);
             }
             catch { }
@@ -118,7 +158,7 @@ namespace CodexMarkdownReader
         public static AppSettings Settings { get; private set; }
         public static Palette Palette { get; private set; }
         public static ImageCache Images { get; private set; }
-        public static string Version { get { return "2.2"; } }
+        public static string Version { get { return "2.3"; } }
 
         public static void Initialize(Application app)
         {

@@ -7,7 +7,7 @@
 
 在 Windows 上离线读写 Markdown。墨读会记住阅读进度，还能分栏预览公式、化学式和单位。
 
-**[下载 Windows 便携版 v2.2](https://github.com/Nanamiwww/modu-markdown/releases/download/v2.2/ModuMarkdown-2.2-win.zip)**（约 326 KiB） · [发布说明](https://github.com/Nanamiwww/modu-markdown/releases/tag/v2.2) · [使用说明](使用说明.md) · [问题反馈](https://github.com/Nanamiwww/modu-markdown/issues/new/choose)
+**[下载 Windows 便携版 v2.3](https://github.com/Nanamiwww/modu-markdown/releases/download/v2.3/ModuMarkdown-2.3-win.zip)** · [发布说明](https://github.com/Nanamiwww/modu-markdown/releases/tag/v2.3) · [使用说明](使用说明.md) · [问题反馈](https://github.com/Nanamiwww/modu-markdown/issues/new/choose)
 
 Windows 10 / 11 · .NET Framework 4.8 · 中文界面 · 免安装，完整解压后双击 `ModuMarkdown.exe`。
 
@@ -55,7 +55,7 @@ $$\int_0^1 x^2\,dx = \frac{1}{3}$$
 <details>
 <summary><b>下载后找不到程序，或者双击文档仍然打开旧版？</b></summary>
 
-请下载 [ModuMarkdown-2.2-win.zip](https://github.com/Nanamiwww/modu-markdown/releases/download/v2.2/ModuMarkdown-2.2-win.zip)，完整解压后运行 `ModuMarkdown.exe`。发布页中的 Source code 两项是源码归档。便携包未附带 .NET Framework 4.8，程序未做商业代码签名。
+请下载 [ModuMarkdown-2.3-win.zip](https://github.com/Nanamiwww/modu-markdown/releases/download/v2.3/ModuMarkdown-2.3-win.zip)，完整解压后运行 `ModuMarkdown.exe`。发布页中的 Source code 两项是源码归档。便携包未附带 .NET Framework 4.8，程序未做商业代码签名。
 
 从 2.1 升级或移动文件夹后，可在“更多 → 设置 Markdown 默认应用…”中重新选择新版程序。
 
@@ -64,7 +64,7 @@ $$\int_0^1 x^2\,dx = \frac{1}{3}$$
 <details>
 <summary><b>怎样导出 HTML 或 PDF？</b></summary>
 
-按 `Ctrl+Shift+E` 导出 HTML。受支持的本地图片会去除隐含元数据后内嵌，网络图片保留为链接。其他本地附件请按导出后的清单一起发送。分享前还需检查正文、图片内容、附件名和网址参数。
+按 `Ctrl+Shift+E` 导出 HTML。导出前可以预览并勾选本地图片，文档目录外的图片默认不勾选。支持的图片会去除隐含元数据，也可另存到资源文件夹。公式优先导出为 SVG，网络图片保留为链接。其他本地附件请按导出后的清单一起发送。分享前还需检查正文、图片内容、附件名和网址参数。
 
 按 `Ctrl+P`，在 Windows 打印对话框中选择 Microsoft Print to PDF 即可保存为 PDF。
 
@@ -81,7 +81,7 @@ $$\int_0^1 x^2\,dx = \frac{1}{3}$$
 
 ## 版本与反馈
 
-v2.2 支持按章节续读，改进了长文查找、草稿保护和 HTML 导出。[完整更新记录](CHANGELOG.md) · [浏览已有反馈](https://github.com/Nanamiwww/modu-markdown/issues)
+v2.3 加入了 `Ctrl+H` 替换、任务勾选、公式复制和便携数据目录，修复了部分编码误判、化学下标、表格漏列和宽公式打印裁切问题。[完整更新记录](CHANGELOG.md) · [浏览已有反馈](https://github.com/Nanamiwww/modu-markdown/issues)
 
 [报告问题](https://github.com/Nanamiwww/modu-markdown/issues/new?template=01-bug.yml) · [反馈公式兼容性](https://github.com/Nanamiwww/modu-markdown/issues/new?template=02-formula.yml) · [提出功能建议](https://github.com/Nanamiwww/modu-markdown/issues/new?template=03-feature.yml)
 
@@ -90,10 +90,10 @@ v2.2 支持按章节续读，改进了长文查找、草稿保护和 HTML 导出
 <details>
 <summary><b>下载校验、源码构建与发布流程</b></summary>
 
-下载同一版本的 [SHA256SUMS.txt](https://github.com/Nanamiwww/modu-markdown/releases/download/v2.2/SHA256SUMS.txt)，在压缩包所在目录运行以下 PowerShell 命令，将结果与文件中的值核对。
+下载同一版本的 [SHA256SUMS.txt](https://github.com/Nanamiwww/modu-markdown/releases/download/v2.3/SHA256SUMS.txt)，在压缩包所在目录运行以下 PowerShell 命令，将结果与文件中的值核对。
 
 ```powershell
-Get-FileHash .\ModuMarkdown-2.2-win.zip -Algorithm SHA256
+Get-FileHash .\ModuMarkdown-2.3-win.zip -Algorithm SHA256
 ```
 
 在满足运行环境的 Windows 上，下载源码并双击根目录中的 `build.cmd`。脚本会调用 .NET Framework 的 C# 编译器，然后运行内置自检。程序、构建日志和 `selftest-report.txt` 位于 `dist/`。

@@ -354,39 +354,39 @@ namespace CodexMarkdownReader.Rendering
                 case "num":
                 case "tablenum":
                     {
-                        ReadBracketText();
+                        string options = ReadBracketText();
                         string number = ReadTexGroupText();
-                        Splice(start, "{" + ScienceNotation.Number(number) + "}");
+                        Splice(start, "{" + ScienceNotation.QuantityOptions(number, null, null, options) + "}");
                         return null;
                     }
                 case "si":
                 case "unit":
                     {
-                        ReadBracketText();
+                        string options = ReadBracketText();
                         string units = ReadGroupText();
-                        Splice(start, "{" + ScienceNotation.Units(units) + "}");
+                        Splice(start, "{" + ScienceNotation.QuantityOptions(null, units, null, options) + "}");
                         return null;
                     }
                 case "SI":
                 case "qty":
                     {
-                        ReadBracketText();
+                        string options = ReadBracketText();
                         string number = ReadTexGroupText();
                         string before = ReadBracketText();
                         string units = ReadGroupText();
-                        Splice(start, "{" + ScienceNotation.Quantity(number, units, before) + "}");
+                        Splice(start, "{" + ScienceNotation.QuantityOptions(number, units, before, options) + "}");
                         return null;
                     }
                 case "ang":
                     {
-                        ReadBracketText();
+                        if (!String.IsNullOrWhiteSpace(ReadBracketText())) throw new NotSupportedException("此命令暂不支持附加选项");
                         string angle = ReadTexGroupText();
                         Splice(start, "{" + ScienceNotation.Angle(angle) + "}");
                         return null;
                     }
                 case "numrange":
                     {
-                        ReadBracketText();
+                        if (!String.IsNullOrWhiteSpace(ReadBracketText())) throw new NotSupportedException("此命令暂不支持附加选项");
                         string from = ReadTexGroupText();
                         string to = ReadTexGroupText();
                         Splice(start, "{" + ScienceNotation.NumberRange(from, to) + "}");
@@ -395,7 +395,7 @@ namespace CodexMarkdownReader.Rendering
                 case "SIrange":
                 case "qtyrange":
                     {
-                        ReadBracketText();
+                        if (!String.IsNullOrWhiteSpace(ReadBracketText())) throw new NotSupportedException("此命令暂不支持附加选项");
                         string from = ReadTexGroupText();
                         string to = ReadTexGroupText();
                         string units = ReadGroupText();
@@ -404,7 +404,7 @@ namespace CodexMarkdownReader.Rendering
                     }
                 case "numlist":
                     {
-                        ReadBracketText();
+                        if (!String.IsNullOrWhiteSpace(ReadBracketText())) throw new NotSupportedException("此命令暂不支持附加选项");
                         string list = ReadTexGroupText();
                         Splice(start, "{" + ScienceNotation.NumberList(list, null) + "}");
                         return null;
@@ -412,7 +412,7 @@ namespace CodexMarkdownReader.Rendering
                 case "SIlist":
                 case "qtylist":
                     {
-                        ReadBracketText();
+                        if (!String.IsNullOrWhiteSpace(ReadBracketText())) throw new NotSupportedException("此命令暂不支持附加选项");
                         string list = ReadTexGroupText();
                         string units = ReadGroupText();
                         Splice(start, "{" + ScienceNotation.NumberList(list, units) + "}");

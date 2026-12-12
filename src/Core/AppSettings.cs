@@ -18,6 +18,8 @@ namespace CodexMarkdownReader.Core
 
         public ThemeMode Theme = ThemeMode.System;
         public bool SyncScroll = true;
+        public bool WrapSource = true;
+        public bool LineNumbers;
         public ViewMode View = ViewMode.Split;
         public bool SidebarVisible = true;
         public SidebarTab Sidebar = SidebarTab.Outline;
@@ -47,11 +49,29 @@ namespace CodexMarkdownReader.Core
 
         // The in-process regression harness redirects settings without touching a user's profile.
         internal static string TestDataDirectory = null;
-        public static string DataDirectory { get { return TestDataDirectory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexMarkdownReader"); } }
+        internal static string ProfileDirectory;
+        internal static bool PrivateSession;
+        internal static bool BackgroundWrites;
+
+        internal static void ConfigureStorage(string directory, bool portable, bool ephemeral)
+        {
+            PrivateSession = ephemeral;
+            string home = AppDomain.CurrentDomain.BaseDirectory;
+            if (ephemeral) return;
+            if (String.IsNullOrWhiteSpace(directory) && (portable || File.Exists(Path.Combine(home, "portable.flag"))))
+                directory = Path.Combine(home, "data");
+            if (String.IsNullOrWhiteSpace(directory)) return;
+            ProfileDirectory = Path.GetFullPath(directory);
+            Directory.CreateDirectory(ProfileDirectory);
+            string probe = Path.Combine(ProfileDirectory, Guid.NewGuid().ToString("N") + ".tmp");
+            using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
+        }
+        public static string DataDirectory { get { return TestDataDirectory ?? ProfileDirectory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexMarkdownReader"); } }
         public static string SettingsPath { get { return Path.Combine(DataDirectory, "settings.ini"); } }
 
         public static AppSettings Load()
         {
+            if (PrivateSession) return new AppSettings();
             try { return ReadCurrent(); }
             catch { return new AppSettings(); }
         }
@@ -94,6 +114,8 @@ namespace CodexMarkdownReader.Core
                     case "Theme": { ThemeMode mode; if (Enum.TryParse<ThemeMode>(raw, true, out mode)) Theme = mode; break; }
                     case "View": { ViewMode mode; if (Enum.TryParse<ViewMode>(raw, true, out mode)) { View = mode; sawView = true; } break; }
                     case "Sidebar": { SidebarTab tab; if (Enum.TryParse<SidebarTab>(raw, true, out tab)) Sidebar = tab; break; }
+                    case "LineNumbers": if (Boolean.TryParse(raw, out flag)) LineNumbers = flag; break;
+                    case "WrapSource": if (Boolean.TryParse(raw, out flag)) WrapSource = flag; break;
                     case "SyncScroll": if (Boolean.TryParse(raw, out flag)) SyncScroll = flag; break;
                     case "HideSource": if (Boolean.TryParse(raw, out flag)) legacyHideSource = flag; break;
                     case "SidebarVisible": if (Boolean.TryParse(raw, out flag)) SidebarVisible = flag; break;
@@ -185,6 +207,8 @@ namespace CodexMarkdownReader.Core
             lines.Add("Theme=" + Theme.ToString());
             lines.Add("View=" + View.ToString());
             lines.Add("HideSource=" + (View == ViewMode.Preview).ToString());
+            lines.Add("LineNumbers=" + LineNumbers.ToString());
+            lines.Add("WrapSource=" + WrapSource.ToString());
             lines.Add("SyncScroll=" + SyncScroll.ToString());
             lines.Add("SidebarVisible=" + SidebarVisible.ToString());
             lines.Add("Sidebar=" + Sidebar.ToString());
@@ -213,44 +237,116 @@ namespace CodexMarkdownReader.Core
                 catch (IOException ex)
                 {
                     int error = ex.HResult & 0xffff;
-                    if ((error != 32 && error != 33) || attempt >= 80) throw;
+                    if ((error != 32 && error != 33) || attempt >= 12) throw;
                     Thread.Sleep(25);
                 }
             }
         }
 
+        // Only immutable preference values and a copy of the recent-file operations leave the dispatcher.
+        private sealed class Changes
+        {
+            internal readonly Dictionary<string,string> Lines = new Dictionary<string,string>();
+            internal readonly List<Action<List<string>>> Edits = new List<Action<List<string>>>();
+            internal string File, Directory;
+            internal bool Selected;
+            internal void Append(Changes next)
+            {
+                foreach (var pair in next.Lines) Lines[pair.Key] = pair.Value;
+                Edits.AddRange(next.Edits);
+                if (next.Selected) { File = next.File; Directory = next.Directory; Selected = true; }
+            }
+        }
+
+        private readonly object writeGate = new object();
+        private Changes pending;
+        private bool working;
+        internal Action WriteFailed;
+
         public void Save()
         {
-            try
+            if (PrivateSession) { recentEdits.Clear(); return; }
+            var changes = new Changes();
+            var local = PreferenceLines();
+            foreach (string line in local)
+                if (!originalPreferences.Contains(line)) changes.Lines[line.Substring(0, line.IndexOf('='))] = line;
+            changes.Selected = lastDocumentSelected;
+            changes.File = LastFile;
+            changes.Directory = LastDirectory;
+            changes.Edits.AddRange(recentEdits);
+            if (!BackgroundWrites)
             {
-                Directory.CreateDirectory(DataDirectory);
-                using (AcquireWriteLock())
+                try { recentFiles = Persist(changes); } catch { return; }
+            }
+            originalPreferences = new HashSet<string>(local, StringComparer.Ordinal);
+            recentEdits.Clear();
+            lastDocumentSelected = false;
+            if (!BackgroundWrites) return;
+            lock (writeGate)
+            {
+                if (pending == null) pending = changes; else pending.Append(changes);
+                if (working) return;
+                working = true;
+                ThreadPool.QueueUserWorkItem(DrainWrites);
+            }
+        }
+
+        private void DrainWrites(object state)
+        {
+            Thread.Sleep(50);
+            while (true)
+            {
+                Changes batch;
+                lock (writeGate)
                 {
-                    AppSettings latest = ReadCurrent();
-                    List<string> local = PreferenceLines();
-                    List<string> changed = local.FindAll(delegate(string line) { return !originalPreferences.Contains(line); });
-                    if (changed.Count > 0 || lastDocumentSelected || recentEdits.Count > 0 || !File.Exists(SettingsPath))
+                    batch = pending;
+                    pending = null;
+                    if (batch == null) { working = false; Monitor.PulseAll(writeGate); return; }
+                }
+                try { Persist(batch); }
+                catch
+                {
+                    lock (writeGate)
                     {
-                        latest.Apply(changed.ToArray());
-                        if (lastDocumentSelected)
-                        {
-                            latest.LastFile = LastFile;
-                            latest.LastDirectory = LastDirectory;
-                        }
-                        foreach (Action<List<string>> edit in recentEdits) edit(latest.recentFiles);
-                        List<string> lines = latest.PreferenceLines();
-                        foreach (string path in latest.recentFiles) lines.Add("Recent=" + Encode(path));
-                        string data = String.Join(Environment.NewLine, lines.ToArray()) + Environment.NewLine;
-                        TextFileCodec.WriteAtomic(SettingsPath, new UTF8Encoding(false).GetBytes(data), false);
+                        if (pending != null) batch.Append(pending);
+                        pending = batch;
+                        working = false;
+                        Monitor.PulseAll(writeGate);
                     }
-                    // Each window continues to use its own UI preferences until it explicitly changes them.
-                    originalPreferences = new HashSet<string>(local, StringComparer.Ordinal);
-                    recentFiles = latest.recentFiles;
-                    recentEdits.Clear();
-                    lastDocumentSelected = false;
+                    try { if (WriteFailed != null) WriteFailed(); } catch { }
+                    return;
                 }
             }
-            catch { }
+        }
+
+        internal bool FinishWrites()
+        {
+            lock (writeGate)
+            {
+                if (working) Monitor.Wait(writeGate, 1200);
+                return !working && pending == null;
+            }
+        }
+
+        private static List<string> Persist(Changes batch)
+        {
+            Directory.CreateDirectory(DataDirectory);
+            using (AcquireWriteLock())
+            {
+                AppSettings latest = ReadCurrent();
+                if (batch.Lines.Count > 0 || batch.Selected || batch.Edits.Count > 0 || !File.Exists(SettingsPath))
+                {
+                    latest.Apply(new List<string>(batch.Lines.Values).ToArray());
+                    if (batch.Selected) { latest.LastFile = batch.File; latest.LastDirectory = batch.Directory; }
+                    foreach (var edit in batch.Edits) edit(latest.recentFiles);
+                    latest.Normalize();
+                    List<string> lines = latest.PreferenceLines();
+                    foreach (string path in latest.recentFiles) lines.Add("Recent=" + Encode(path));
+                    string data = String.Join(Environment.NewLine, lines.ToArray()) + Environment.NewLine;
+                    TextFileCodec.WriteAtomic(SettingsPath, new UTF8Encoding(false).GetBytes(data), false);
+                }
+                return latest.recentFiles;
+            }
         }
 
         internal static string Encode(string s) { return Convert.ToBase64String(Encoding.UTF8.GetBytes(s ?? "")); }

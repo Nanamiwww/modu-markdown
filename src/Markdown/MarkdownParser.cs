@@ -89,7 +89,7 @@ namespace CodexMarkdownReader.Markdown
             string[] raw = normalized.Split('\n');
             List<SourceLine> lines = new List<SourceLine>(raw.Length);
             List<int> numbers = new List<int>(raw.Length);
-            for (int i = 0; i < raw.Length; i++)
+            for (int i = FrontMatterEnd(raw); i < raw.Length; i++)
             {
                 lines.Add(new SourceLine(raw[i], 0));
                 numbers.Add(i);
@@ -98,6 +98,22 @@ namespace CodexMarkdownReader.Markdown
             document.Blocks = parser.ParseBlocks(lines, numbers, 0);
             parser.ParseInlines();
             return document;
+        }
+
+        // Recognise a closed YAML header only at the start, keeping all source line numbers intact.
+        private static int FrontMatterEnd(string[] raw)
+        {
+            if (raw.Length < 3 || raw[0].TrimEnd() != "---") return 0;
+            bool key = false;
+            for (int i = 1; i < Math.Min(512, raw.Length); i++)
+            {
+                string line = raw[i].TrimEnd();
+                if (line == "---" || line == "...") return key ? i + 1 : 0;
+                if (line.Length == 0 || line[0] == '#' || Char.IsWhiteSpace(line[0]) || line.StartsWith("- ")) continue;
+                if (!Regex.IsMatch(line, @"^[\p{L}_][\p{L}\p{N}_.-]*:(\s|$)")) return 0;
+                key = true;
+            }
+            return 0;
         }
 
         // ------------------------------------------------------------------ blocks
@@ -432,6 +448,7 @@ namespace CodexMarkdownReader.Markdown
         {
             List<SourceLine> inner = new List<SourceLine>();
             List<int> innerNumbers = new List<int>();
+            FenceCursor fence = new FenceCursor();
             int i = index;
             while (i < lines.Count)
             {
@@ -448,7 +465,7 @@ namespace CodexMarkdownReader.Markdown
                 }
                 if (TextUtil.IsBlank(line)) break;
                 // Lazy continuation of a paragraph inside the quote.
-                if (inner.Count > 0 && !TextUtil.IsBlank(inner[inner.Count - 1].Text) && !StartsBlock(lines, i) && !LastLineOpensFence(inner))
+                if (inner.Count > 0 && !TextUtil.IsBlank(inner[inner.Count - 1].Text) && !StartsBlock(lines, i) && !fence.IsOpen(inner))
                 {
                     inner.Add(lines[i].AfterColumns(TextUtil.LeadingSpaces(line)));
                     innerNumbers.Add(numbers[i]);
@@ -477,15 +494,33 @@ namespace CodexMarkdownReader.Markdown
             return i;
         }
 
-        private static bool LastLineOpensFence(List<SourceLine> lines)
+        // Each quote or list item is append-only. Consume each line at most once.
+        private struct FenceCursor
         {
-            int open = 0;
-            foreach (SourceLine line in lines)
+            private int scanned, width;
+            private char marker;
+            public bool IsOpen(List<SourceLine> lines)
             {
-                string trimmed = line.Text.TrimStart();
-                if (trimmed.StartsWith("```", StringComparison.Ordinal) || trimmed.StartsWith("~~~", StringComparison.Ordinal)) open ^= 1;
+                while (scanned < lines.Count)
+                {
+                    string line = lines[scanned++].Text;
+                    int start = TextUtil.LeadingSpaces(line);
+                    if (start > 3 || start + 3 > line.Length) continue;
+                    char ch = line[start];
+                    if (ch != '`' && ch != '~') continue;
+                    int end = start;
+                    while (end < line.Length && line[end] == ch) end++;
+                    if (end - start < 3) continue;
+                    if (width == 0)
+                    {
+                        if (ch == '`' && line.IndexOf(ch, end) >= 0) continue;
+                        marker = ch;
+                        width = end - start;
+                    }
+                    else if (ch == marker && end - start >= width && String.IsNullOrWhiteSpace(line.Substring(end))) width = 0;
+                }
+                return width != 0;
             }
-            return open == 1;
         }
 
         // ------------------------------------------------------------------ lists
@@ -555,6 +590,7 @@ namespace CodexMarkdownReader.Markdown
             ListMarker marker = first;
             while (true)
             {
+                FenceCursor fence = new FenceCursor();
                 List<SourceLine> itemLines = new List<SourceLine>();
                 List<int> itemNumbers = new List<int>();
                 itemLines.Add(lines[i].AfterColumns(marker.ContentIndent));
@@ -583,7 +619,7 @@ namespace CodexMarkdownReader.Markdown
                         j++;
                         continue;
                     }
-                    if (!previousBlank && !StartsBlock(lines, j) && !LastLineOpensFence(itemLines))
+                    if (!previousBlank && !StartsBlock(lines, j) && !fence.IsOpen(itemLines))
                     {
                         itemLines.Add(lines[j].AfterColumns(TextUtil.LeadingSpaces(line)));
                         itemNumbers.Add(numbers[j]);
@@ -636,11 +672,12 @@ namespace CodexMarkdownReader.Markdown
         private static bool HasBlankBetweenChildren(Block item, List<SourceLine> itemLines, List<int> itemNumbers)
         {
             // Loose when a blank line separates two direct children (not a blank inside a code block).
+            int k = 0;
             for (int c = 1; c < item.Children.Count; c++)
             {
                 int previousEnd = item.Children[c - 1].SourceEndLine;
                 int nextStart = item.Children[c].SourceLine;
-                for (int k = 0; k < itemNumbers.Count; k++)
+                for (; k < itemNumbers.Count && itemNumbers[k] < nextStart; k++)
                 {
                     int line = itemNumbers[k];
                     if (line > previousEnd && line < nextStart && TextUtil.IsBlank(itemLines[k].Text)) return true;
@@ -686,13 +723,32 @@ namespace CodexMarkdownReader.Markdown
         {
             string value = line.Trim();
             if (value.StartsWith("|", StringComparison.Ordinal)) value = value.Substring(1);
-            if (value.EndsWith("|", StringComparison.Ordinal) && !value.EndsWith("\\|", StringComparison.Ordinal)) value = value.Substring(0, value.Length - 1);
+            if (value.EndsWith("|", StringComparison.Ordinal))
+            {
+                int k = value.Length - 2;
+                while (k >= 0 && value[k] == '\\') k--;
+                if ((value.Length - 2 - k) % 2 == 0) value = value.Substring(0, value.Length - 1);
+            }
+            InlineParser scanner = null;
             List<string> result = new List<string>();
             StringBuilder cell = new StringBuilder();
             int codeRun = 0;
             for (int i = 0; i < value.Length; i++)
             {
                 char ch = value[i];
+                if (codeRun == 0 && (ch == '$' || (ch == '\\' && i + 1 < value.Length && value[i + 1] == '(')))
+                {
+                    if (scanner == null) scanner = InlineParser.TableScanner(value);
+                    int span = scanner.MathSpan(value, i);
+                    if (span > 0)
+                    {
+                        cell.Append(value.Substring(i, span).Replace("\\|", "|"));
+                        i += span - 1;
+                        continue;
+                    }
+                }
+                if (ch == '\\' && i + 1 < value.Length && (value[i+1] == '\\' || value[i+1] == '$'))
+                { cell.Append(ch).Append(value[++i]); continue; }
                 if (ch == '\\' && i + 1 < value.Length && value[i + 1] == '|') { cell.Append('|'); i++; continue; }
                 if (ch == '`')
                 {

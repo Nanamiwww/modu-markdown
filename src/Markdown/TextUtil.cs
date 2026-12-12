@@ -40,7 +40,7 @@ namespace CodexMarkdownReader.Markdown
         /// <summary>Han, kana, Hangul and full-width / CJK punctuation — text that is not separated by spaces.</summary>
         public static bool IsCjk(char c)
         {
-            return (c >= 0x2E80 && c <= 0x2FDF) ||   // radicals
+            return "“”‘’—…".IndexOf(c) >= 0 || (c >= 0x2E80 && c <= 0x2FDF) ||   // radicals
                    (c >= 0x3000 && c <= 0x303F) ||   // CJK symbols and punctuation
                    (c >= 0x3040 && c <= 0x30FF) ||   // kana
                    (c >= 0x3100 && c <= 0x31BF) ||   // bopomofo
@@ -90,9 +90,16 @@ namespace CodexMarkdownReader.Markdown
         {
             if (text == null) return "";
             StringBuilder builder = new StringBuilder();
-            foreach (char raw in text.Trim().ToLowerInvariant())
+            string lower = text.Trim().ToLowerInvariant();
+            for (int i = 0; i < lower.Length; i++)
             {
-                char c = raw;
+                char c = lower[i];
+                if (Char.IsSurrogatePair(lower, i))
+                {
+                    if (Char.IsLetterOrDigit(lower, i)) builder.Append(lower, i, 2);
+                    i++;
+                    continue;
+                }
                 if (Char.IsLetterOrDigit(c) || c == '_' || c == '-') builder.Append(c);
                 else if (c == ' ' || c == '\t') builder.Append('-');
                 else if (Char.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark) builder.Append(c);
@@ -134,7 +141,7 @@ namespace CodexMarkdownReader.Markdown
 
         public static bool IsBlank(string line)
         {
-            for (int i = 0; i < line.Length; i++) if (!Char.IsWhiteSpace(line[i])) return false;
+            for (int i = 0; i < line.Length; i++) if (line[i] != ' ' && line[i] != '\t') return false;
             return true;
         }
 
@@ -182,7 +189,7 @@ namespace CodexMarkdownReader.Markdown
         public static bool TryDecodeEntity(string value, int start, out string decoded, out int length)
         {
             decoded = null; length = 0;
-            int semicolon = value.IndexOf(';', start + 1);
+            int semicolon = value.IndexOf(';', start + 1, Math.Min(32, value.Length - start - 1));
             if (semicolon < 0 || semicolon - start > 32) return false;
             string body = value.Substring(start + 1, semicolon - start - 1);
             if (body.Length == 0) return false;
@@ -192,7 +199,7 @@ namespace CodexMarkdownReader.Markdown
                 {
                     int code;
                     bool ok = body.Length > 1 && (body[1] == 'x' || body[1] == 'X')
-                        ? Int32.TryParse(body.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out code)
+                        ? Int32.TryParse(body.Substring(2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out code)
                         : Int32.TryParse(body.Substring(1), NumberStyles.None, CultureInfo.InvariantCulture, out code);
                     if (!ok || code <= 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) return false;
                     decoded = Char.ConvertFromUtf32(code);
@@ -200,7 +207,13 @@ namespace CodexMarkdownReader.Markdown
                     return true;
                 }
                 string named;
-                if (Entities.TryGetValue(body, out named))
+                if (!Entities.TryGetValue(body, out named))
+                {
+                    string tag = "&" + body + ";";
+                    named = System.Net.WebUtility.HtmlDecode(tag);
+                    if (named == tag) return false;
+                }
+                if (!String.IsNullOrEmpty(named))
                 {
                     decoded = named;
                     length = semicolon - start + 1;

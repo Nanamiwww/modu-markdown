@@ -24,6 +24,10 @@ namespace CodexMarkdownReader.Rendering
         public string BaseDirectory;
         public ImageCache Images;
         public bool PrintMode;
+        public Action<int, bool> ToggleTask;
+        public Action<string> Notify;
+        public double PrintWidth;
+        public double PrintHeight = Double.PositiveInfinity;
         public double FontSize = 15.5;
         /// <summary>Invoked when a link is activated. The flag is true when Ctrl was held (open in a new window).</summary>
         public Action<LinkTarget, bool> LinkHandler;
@@ -32,6 +36,7 @@ namespace CodexMarkdownReader.Rendering
     public sealed class RenderResult
     {
         public FlowDocument Document;
+        public int OversizeEquations;
         public MarkdownDocument Markdown;
         public Dictionary<string, TextElement> Anchors = new Dictionary<string, TextElement>(StringComparer.Ordinal);
         public List<KeyValuePair<HeadingInfo, TextElement>> Headings = new List<KeyValuePair<HeadingInfo, TextElement>>();
@@ -44,6 +49,8 @@ namespace CodexMarkdownReader.Rendering
         private readonly PreviewRenderOptions options;
         private readonly Palette palette;
         private RenderResult result;
+        private double tableMinimum;
+        private readonly Dictionary<Block, HeadingInfo> headingByBlock = new Dictionary<Block, HeadingInfo>();
         private static readonly double[] HeadingSizes = { 1.8, 1.45, 1.22, 1.08, 1.0, 0.95 };
 
         public FlowDocumentRenderer(PreviewRenderOptions options)
@@ -56,6 +63,9 @@ namespace CodexMarkdownReader.Rendering
         {
             result = new RenderResult();
             result.Markdown = markdown;
+            tableMinimum = 0;
+            headingByBlock.Clear();
+            foreach (HeadingInfo heading in markdown.Headings) headingByBlock[heading.Block] = heading;
             FlowDocument doc = new FlowDocument();
             doc.Language = ReaderTypography.Language;
             doc.FontFamily = ReaderTypography.Body;
@@ -84,6 +94,7 @@ namespace CodexMarkdownReader.Rendering
                 doc.Blocks.Add(empty);
             }
             TrimTrailingMargin(doc.Blocks);
+            if (!options.PrintMode && tableMinimum > 0) doc.MinPageWidth = tableMinimum;
             result.Document = doc;
             return result;
         }
@@ -118,6 +129,17 @@ namespace CodexMarkdownReader.Rendering
 
         private System.Windows.Documents.Block RenderParagraph(Block block)
         {
+            if (String.Equals(block.RawText, "[TOC]", StringComparison.OrdinalIgnoreCase) && result.Markdown.Headings.Count > 0)
+            {
+                var toc = new Section();
+                foreach (var heading in result.Markdown.Headings)
+                {
+                    Hyperlink anchor = CreateHyperlink(new LinkTarget { Kind = LinkKind.Anchor, Fragment = heading.Id }, heading.Text);
+                    anchor.Inlines.Add(new Run(heading.Text));
+                    toc.Blocks.Add(new Paragraph(anchor) { Margin = new Thickness((heading.Level - 1) * 14, 0, 0, 3) });
+                }
+                return toc;
+            }
             List<Inline> inlines = block.Inlines ?? new List<Inline>();
             Inline onlyImage = SingleImage(inlines);
             if (onlyImage != null)
@@ -169,8 +191,8 @@ namespace CodexMarkdownReader.Rendering
             if (!String.IsNullOrEmpty(block.Id))
             {
                 if (!result.Anchors.ContainsKey(block.Id)) result.Anchors[block.Id] = heading;
-                foreach (HeadingInfo info in result.Markdown.Headings)
-                    if (Object.ReferenceEquals(info.Block, block)) { result.Headings.Add(new KeyValuePair<HeadingInfo, TextElement>(info, heading)); break; }
+                HeadingInfo info;
+            if (headingByBlock.TryGetValue(block, out info)) result.Headings.Add(new KeyValuePair<HeadingInfo, TextElement>(info, heading));
             }
             return heading;
         }
@@ -219,7 +241,7 @@ namespace CodexMarkdownReader.Rendering
                         if (listItem.Blocks.FirstBlock != null) listItem.Blocks.InsertBefore(listItem.Blocks.FirstBlock, firstParagraph);
                         else listItem.Blocks.Add(firstParagraph);
                     }
-                    System.Windows.Documents.Inline glyph = item.IsTask ? (System.Windows.Documents.Inline)CreateTaskBox(item.TaskChecked) : new Run("•  ");
+                    System.Windows.Documents.Inline glyph = item.IsTask ? (System.Windows.Documents.Inline)CreateTaskBox(item.TaskChecked, item.SourceLine) : new Run("•  ");
                     if (firstParagraph.Inlines.FirstInline != null) firstParagraph.Inlines.InsertBefore(firstParagraph.Inlines.FirstInline, glyph);
                     else firstParagraph.Inlines.Add(glyph);
                     if (item.IsTask && item.TaskChecked)
@@ -242,7 +264,7 @@ namespace CodexMarkdownReader.Rendering
             return wpfList;
         }
 
-        private InlineUIContainer CreateTaskBox(bool isChecked)
+        private InlineUIContainer CreateTaskBox(bool isChecked, int line)
         {
             Border box = new Border();
             box.Width = 15; box.Height = 15;
@@ -260,6 +282,17 @@ namespace CodexMarkdownReader.Rendering
                 check.StrokeStartLineCap = PenLineCap.Round; check.StrokeEndLineCap = PenLineCap.Round; check.StrokeLineJoin = PenLineJoin.Round;
                 check.Width = 13; check.Height = 13;
                 box.Child = check;
+            }
+            if (!options.PrintMode && options.ToggleTask != null)
+            {
+                box.Focusable = true;
+                box.Cursor = Cursors.Hand;
+                box.ToolTip = "切换完成状态并更新源码";
+                box.MouseLeftButtonUp += delegate(object sender, MouseButtonEventArgs e) { e.Handled = true; options.ToggleTask(line, !isChecked); };
+                box.KeyDown += delegate(object sender, KeyEventArgs e)
+                {
+                    if (e.Key == Key.Space) { e.Handled = true; options.ToggleTask(line, !isChecked); }
+                };
             }
             AutomationProperties.SetName(box, isChecked ? "已完成" : "未完成");
             box.Margin = new Thickness(0, 0, 8, 0);
@@ -305,7 +338,15 @@ namespace CodexMarkdownReader.Rendering
             table.BorderThickness = new Thickness(0.5);
             table.FontSize = Math.Max(12, options.FontSize - 1);
             int columns = block.Aligns.Count;
-            for (int c = 0; c < columns; c++) table.Columns.Add(new TableColumn());
+            if (columns >= 5) tableMinimum = Math.Max(tableMinimum, Math.Min(2400, columns * 108 + 64));
+            for (int c = 0; c < columns; c++)
+            {
+                int length = c < block.HeaderCells.Count ? Inline.PlainText(block.HeaderCells[c]).Length : 0;
+                for (int r = 0; r < Math.Min(block.Rows.Count, 32); r++)
+                    if (c < block.Rows[r].Count) length = Math.Max(length, Inline.PlainText(block.Rows[r][c]).Length);
+                double weight = Math.Max(6, Math.Min(26, length));
+                table.Columns.Add(new TableColumn { Width = new GridLength(weight, GridUnitType.Star) });
+            }
             TableRowGroup group = new TableRowGroup();
             table.RowGroups.Add(group);
             AddTableRow(group, block.HeaderCells, block.Aligns, true, false);
@@ -495,11 +536,17 @@ namespace CodexMarkdownReader.Rendering
             Grid.SetRow(content, 1);
             grid.Children.Add(content);
             result.CodeBoxes.Add(content);
+            if (language.Length > 0)
+            {
+                var layer = new TextDecorationsLayer(content, palette, language, null, null);
+                Grid.SetRow(layer, 1);
+                grid.Children.Add(layer);
+            }
 
             copy.Click += delegate
             {
                 try { Clipboard.SetText((string)copy.CommandParameter); }
-                catch { return; }
+                catch { copy.Content = "复制失败，请重试"; return; }
                 copy.Content = CopyButtonContent(true);
                 DispatcherTimer timer = new DispatcherTimer();
                 timer.Interval = TimeSpan.FromMilliseconds(1600);
@@ -566,7 +613,7 @@ namespace CodexMarkdownReader.Rendering
         {
             string tag;
             FrameworkElement visual = CreateMathVisual(source, true, palette["Text"], options.FontSize, out tag);
-            FrameworkElement content = tag == null ? visual : WithTag(visual, tag, palette["Text"], MathFontSize(true, options.FontSize));
+            FrameworkElement content = tag == null || !options.PrintMode ? visual : WithTag(visual, tag, palette["Text"], MathFontSize(true, options.FontSize));
             Grid centered = new Grid();
             centered.HorizontalAlignment = HorizontalAlignment.Stretch;
             content.HorizontalAlignment = tag == null ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
@@ -575,7 +622,17 @@ namespace CodexMarkdownReader.Rendering
             AutomationProperties.SetHelpText(centered, "LaTeX：" + source);
             if (options.PrintMode)
             {
-                BlockUIContainer printContainer = new BlockUIContainer(centered);
+                Viewbox fit = new Viewbox { Child = centered, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
+                    HorizontalAlignment = HorizontalAlignment.Center };
+                if (options.PrintWidth > 0)
+                {
+                    fit.MaxWidth = options.PrintWidth;
+                    centered.Measure(new Size(Double.PositiveInfinity, Double.PositiveInfinity));
+                    if (centered.DesiredSize.Width > options.PrintWidth * 1.55 || centered.DesiredSize.Height > options.PrintHeight)
+                        result.OversizeEquations++;
+                    fit.MaxHeight = options.PrintHeight;
+                }
+                BlockUIContainer printContainer = new BlockUIContainer(fit);
                 printContainer.Margin = new Thickness(0, 8, 0, 16);
                 return printContainer;
             }
@@ -585,12 +642,85 @@ namespace CodexMarkdownReader.Rendering
             scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
             scroller.Focusable = false;
             scroller.PreviewMouseWheel += ForwardMouseWheel;
-            BlockUIContainer container = new BlockUIContainer(scroller);
+            BlockUIContainer container = new BlockUIContainer(tag == null ? (UIElement)scroller : FixedTag(scroller, tag));
+            WireFormula(visual, source, container);
             container.Margin = new Thickness(0, 8, 0, 16);
             return container;
         }
 
         /// <summary>A numbered formula: centered, with its tag at the right edge (never overlapping the formula).</summary>
+        private FrameworkElement FixedTag(ScrollViewer scroller, string tag)
+        {
+            var label = new TextBlock { Text = tag, FontFamily = ReaderTypography.Math, FontSize = MathFontSize(true, options.FontSize),
+                Foreground = palette["Text"], VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10,0,4,0) };
+            AutomationProperties.SetAutomationId(label, "FormulaTag");
+            var dock = new DockPanel();
+            DockPanel.SetDock(label, Dock.Right);
+            dock.Children.Add(label);
+            dock.Children.Add(scroller);
+            return dock;
+        }
+
+        private void WireFormula(FrameworkElement visual, string source, TextElement container)
+        {
+            var border = visual as Border;
+            var body = border == null ? null : border.Child as FrameworkElement;
+            var labels = body == null ? null : body.Tag as List<KeyValuePair<string,string>>;
+            if (labels != null) foreach (var label in labels)
+                if (!result.Anchors.ContainsKey("eq:" + label.Key)) result.Anchors["eq:" + label.Key] = container;
+            var reference = Regex.Match(source, @"^\s*\\(?:eqref|ref)\s*\{([^{}]+)\}\s*$");
+            if (reference.Success && options.LinkHandler != null)
+            {
+                visual.Cursor = Cursors.Hand;
+                visual.ToolTip = "转到公式 " + reference.Groups[1].Value;
+                visual.MouseLeftButtonUp += delegate(object sender, MouseButtonEventArgs e)
+                {
+                    e.Handled = true;
+                    options.LinkHandler(new LinkTarget { Kind = LinkKind.Anchor, Fragment = "eq:" + reference.Groups[1].Value }, false);
+                };
+            }
+            // Defer the three WPF controls until the formula is actually right-clicked.
+            visual.ContextMenuOpening += delegate(object sender, ContextMenuEventArgs e)
+            {
+                if (visual.ContextMenu != null) return;
+                e.Handled = true;
+                var menu = FormulaMenu(visual, source);
+                menu.PlacementTarget = visual;
+                visual.ContextMenu = menu;
+                menu.IsOpen = true;
+            };
+        }
+
+        private ContextMenu FormulaMenu(FrameworkElement visual, string source)
+        {
+            var menu = new ContextMenu();
+            MenuItem copy = new MenuItem { Header = "复制 LaTeX 源码" };
+            MenuItem image = new MenuItem { Header = "复制公式图片" };
+            copy.Click += delegate
+            {
+                try { Clipboard.SetText(source); }
+                catch { if (options.Notify != null) options.Notify("无法访问剪贴板，请重试"); }
+            };
+            image.Click += delegate
+            {
+                try
+                {
+                    int width = (int)Math.Ceiling(visual.ActualWidth * 2), height = (int)Math.Ceiling(visual.ActualHeight * 2);
+                    if (width <= 0 || height <= 0 || (long)width * height > 16000000) throw new NotSupportedException();
+                    var draw = new DrawingVisual();
+                    using (var dc = draw.RenderOpen())
+                        dc.DrawRectangle(new VisualBrush(visual), null, new Rect(0, 0, visual.ActualWidth, visual.ActualHeight));
+                    var bitmap = new RenderTargetBitmap(width, height, 192,192, PixelFormats.Pbgra32);
+                    bitmap.Render(draw);
+                    Clipboard.SetImage(bitmap);
+                }
+                catch { if (options.Notify != null) options.Notify("暂时无法复制图片，可尝试复制源码"); }
+            };
+            menu.Items.Add(copy);
+            menu.Items.Add(image);
+            return menu;
+        }
+
         internal static FrameworkElement WithTag(FrameworkElement formula, string tag, Brush foreground, double size)
         {
             TextBlock label = new TextBlock();
@@ -651,6 +781,7 @@ namespace CodexMarkdownReader.Rendering
                 LatexMathLayout layout = new LatexMathLayout(text, foreground, block);
                 expression = layout.Build(size);
                 tag = layout.EquationTag;
+                if (layout.Labels.Count != 0) expression.Tag = new List<KeyValuePair<string, string>>(layout.Labels);
             }
             catch (Exception ex)
             {
@@ -789,6 +920,7 @@ namespace CodexMarkdownReader.Rendering
                     {
                         FrameworkElement visual = CreateMathVisual(inline.Text, false);
                         InlineUIContainer formula = new InlineUIContainer(visual);
+                        if (!options.PrintMode) WireFormula(visual, inline.Text, formula);
                         AlignInlineMath(formula, visual);
                         AutomationProperties.SetName(formula, GetAccessibleFormulaName(inline.Text));
                         AutomationProperties.SetHelpText(formula, "LaTeX：" + inline.Text);
@@ -962,7 +1094,9 @@ namespace CodexMarkdownReader.Rendering
             System.Windows.Controls.Image image = new System.Windows.Controls.Image();
             image.Source = bitmap;
             image.Stretch = Stretch.Uniform;
-            image.StretchDirection = StretchDirection.DownOnly;
+            // The outer Viewbox limits zoom. Match WPF's natural DPI size to avoid blank margins.
+            double ratio = Math.Min(1, Math.Min(bitmap.Width / width, bitmap.Height / height));
+            image.StretchDirection = StretchDirection.Both;
             // Natural pixel size, scaled down only when the column is narrower.
             image.Width = width;
             image.MaxWidth = width;
@@ -988,8 +1122,8 @@ namespace CodexMarkdownReader.Rendering
             box.MaxWidth = width;
             box.HorizontalAlignment = HorizontalAlignment.Left;
             if (!block) box.Margin = new Thickness(0, 2, 0, 2);
-            image.Width = width;
-            image.Height = height;
+            image.Width = width * ratio;
+            image.Height = height * ratio;
             image.MaxWidth = Double.PositiveInfinity;
             box.Child = image;
             return box;

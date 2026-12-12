@@ -55,6 +55,10 @@ namespace CodexMarkdownReader.Tests
             exif.SetQuery("/app1/ifd/{ushort=315}", SyntheticImageNote);
             jpg.Frames.Add(BitmapFrame.Create(bitmap, null, exif, null));
             using (Stream stream = File.Create(Path.Combine(folder, "test.jpg"))) jpg.Save(stream);
+            BitmapSource rotated;
+            int width, height;
+            Check("预览与导出按同一 EXIF 方向显示", new ImageCache().TryGet(Path.Combine(folder, "test.jpg"), out rotated, out width, out height) &&
+                rotated.PixelWidth == 8 && rotated.PixelHeight == 16 && width == 8 && height == 16);
             byte[] cleanJpeg = ExportedImage(exporter, "test.jpg");
             using (var stream = new MemoryStream(cleanJpeg))
             {
@@ -109,13 +113,13 @@ namespace CodexMarkdownReader.Tests
             {
                 string closer = opener == "$$" ? "$$" : @"\]";
                 string expression = "\\num{1% ignored " + closer + "\n% " + SyntheticImageNote + "\n23}+\\SI{98}{%}";
-                string md = opener + "\n" + expression + "\n" + closer + "\n\n$19.99$";
+                string md = opener + "\n" + expression + "\n" + closer + "\n\n$19.99";
                 MarkdownDocument parsed = MarkdownParser.Parse(md);
                 string html = exporter.Export(parsed, "Sample");
                 Check(opener + " 块级公式注释中的伪结尾保持在公式内，保留单位与货币",
                     parsed.Blocks.Count == 2 && parsed.Blocks[0].Kind == BlockKind.MathBlock &&
                     parsed.Blocks[0].RawText == expression && html.Contains("123+98%") &&
-                    html.Contains("$19.99$") && !html.Contains(SyntheticImageNote));
+                    html.Contains("$19.99") && !html.Contains(SyntheticImageNote));
                 string incomplete = opener == "$$" ? @"\si{" : @"\si";
                 parsed = MarkdownParser.Parse(opener + "\nx% " + SyntheticImageNote + "\n" + incomplete + "\n" + closer);
                 html = exporter.Export(parsed, "Incomplete");

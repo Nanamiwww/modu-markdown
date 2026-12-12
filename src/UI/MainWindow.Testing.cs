@@ -7,6 +7,19 @@ namespace CodexMarkdownReader.UI
     /// <summary>Hooks used only by the built-in self-test (Tests/SelfTest.cs) to drive a window without showing it.</summary>
     public sealed partial class MainWindow
     {
+        internal int HistoryCountForTest { get { return history.BackCount; } }
+        internal bool IndentForTest(bool back) { return IndentSelection(back); }
+        internal bool ListForTest() { return ContinueList(); }
+        internal void ReplaceForTest(string query, string value, bool regex, bool word)
+        {
+            OpenReplace();
+            wholeWord.IsChecked = word;
+            regexMode.IsChecked = regex;
+            findBox.Text = query;
+            replacement.Text = value;
+            RecomputeFind(true);
+            ReplaceSource(true);
+        }
         internal TextBox SourceBoxForTest { get { return source; } }
         internal Grid SourcePanelForTest { get { return sourcePanel; } }
         internal ListBox OutlineListForTest { get { return outlineList; } }

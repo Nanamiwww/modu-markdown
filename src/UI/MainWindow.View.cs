@@ -29,9 +29,12 @@ namespace CodexMarkdownReader.UI
         {
             if (viewMode == mode) { UpdateViewButtons(); return; }
             if (viewMode == ViewMode.Split) CaptureSplitRatio();
+            bool fromSource = viewMode == ViewMode.Source;
             viewMode = mode;
             settings.View = mode;
-            ApplyViewMode(true);
+            ApplyViewMode(true, fromSource);
+            if (mode != ViewMode.Source && previewStale) RenderNow(true);
+            if (mode == ViewMode.Preview && replaceRow != null) replaceRow.Visibility = Visibility.Collapsed;
             RefreshFindForView();
             settings.Save();
             SetStatus(mode == ViewMode.Preview ? "阅读模式：只显示预览" : mode == ViewMode.Source ? "源码模式：只显示 Markdown" : "分栏模式：源码与预览并排", true);
@@ -46,11 +49,12 @@ namespace CodexMarkdownReader.UI
             updatingViewButtons = false;
         }
 
-        private void ApplyViewMode(bool moveFocus)
+        private void ApplyViewMode(bool moveFocus, bool fromSource = false)
         {
             UpdateViewButtons();
             double previewProgress = paneLayoutTransition ? pendingPreviewProgress : GetScrollProgress(previewScroll);
             double sourceProgress = GetScrollProgress(sourceScroll);
+            if (fromSource && sourceProgress >= 0) previewProgress = sourceProgress;
             pendingPreviewProgress = previewProgress;
             paneLayoutTransition = true;
             int generation = ++layoutGeneration;
@@ -151,12 +155,14 @@ namespace CodexMarkdownReader.UI
 
         // ------------------------------------------------------------------ sidebar
 
+        private double SidebarLimit() { return Math.Max(180, Math.Min(480, (ActualWidth > 0 ? ActualWidth : Width) - 540)); }
+
         private void ApplySidebarVisibility()
         {
             sidebarToggle.IsChecked = settings.SidebarVisible;
             sidebarPanel.Visibility = settings.SidebarVisible ? Visibility.Visible : Visibility.Collapsed;
             sidebarResizer.Visibility = sidebarPanel.Visibility;
-            sidebarColumn.Width = settings.SidebarVisible ? new GridLength(settings.SidebarWidth) : new GridLength(0);
+            sidebarColumn.Width = settings.SidebarVisible ? new GridLength(Math.Min(settings.SidebarWidth, SidebarLimit())) : new GridLength(0);
             ApplySidebarTab();
             if (IsLoaded) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(UpdatePreviewPadding));
         }
@@ -183,12 +189,22 @@ namespace CodexMarkdownReader.UI
         // Sidebar, zoom and reading width are app-wide preferences: a change in one window applies to all windows.
         private bool applyingSharedSettings;
 
+        private void ApplySourceOptions()
+        {
+            numbers.Visibility = settings.LineNumbers ? Visibility.Visible : Visibility.Collapsed;
+            source.Margin = new Thickness(settings.LineNumbers ? 55 : 0,0,0,0);
+            source.Padding = new Thickness(settings.LineNumbers ? 12 : 28,22,22,40);
+            source.TextWrapping = settings.WrapSource ? TextWrapping.Wrap : TextWrapping.NoWrap;
+            source.HorizontalScrollBarVisibility = settings.WrapSource ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+        }
+
         internal void ApplySharedSettings()
         {
             applyingSharedSettings = true;
             try
             {
                 ApplySidebarVisibility();
+                ApplySourceOptions();
                 ApplyZoom();
                 UpdatePreviewPadding();
             }
@@ -197,8 +213,9 @@ namespace CodexMarkdownReader.UI
 
         private void SharedSettingsChanged()
         {
+            if (applyingSharedSettings) return;
             settings.Save();
-            if (!applyingSharedSettings) ReaderApp.ApplySharedSettings(this);
+            ReaderApp.ApplySharedSettings(this);
         }
 
         // ------------------------------------------------------------------ zoom & reading width
@@ -240,6 +257,7 @@ namespace CodexMarkdownReader.UI
         /// <summary>Keeps the text column at a comfortable reading width and centers it.</summary>
         private void UpdatePreviewPadding()
         {
+            if (findOverlay != null && findBar != null && findBar.Visibility == Visibility.Visible) findOverlay.InvalidateVisual();
             FlowDocument document = preview == null ? null : preview.Document;
             if (document == null) return;
             double zoom = Math.Max(0.5, preview.Zoom / 100.0);
@@ -329,7 +347,7 @@ namespace CodexMarkdownReader.UI
 
         private void SourceScrollChanged(object sender, ScrollChangedEventArgs e)
         {
-            if (e.VerticalChange == 0 && e.ExtentHeightChange == 0 && e.ViewportHeightChange == 0) return;
+            if (e.VerticalChange == 0) return;
             NoteReadingScroll(true, e);
             SyncScroll(sourceScroll, previewScroll);
             if (viewMode == ViewMode.Source) { scrollSpyTimer.Stop(); scrollSpyTimer.Start(); }
@@ -337,7 +355,7 @@ namespace CodexMarkdownReader.UI
 
         private void PreviewScrollChanged(object sender, ScrollChangedEventArgs e)
         {
-            if (e.VerticalChange == 0 && e.ExtentHeightChange == 0 && e.ViewportHeightChange == 0) return;
+            if (e.VerticalChange == 0) return;
             NoteReadingScroll(false, e);
             SyncScroll(previewScroll, sourceScroll);
             scrollSpyTimer.Stop();
@@ -354,8 +372,35 @@ namespace CodexMarkdownReader.UI
             if (Object.ReferenceEquals(to, sourceScroll)) ignoreSourceScrollUntil = now.AddMilliseconds(160);
             else ignorePreviewScrollUntil = now.AddMilliseconds(160);
             synchronizingScroll = true;
-            try { to.ScrollToVerticalOffset((from.VerticalOffset / from.ScrollableHeight) * to.ScrollableHeight); }
+            try { to.ScrollToVerticalOffset(MapScroll(from, to)); }
             finally { synchronizingScroll = false; }
+        }
+
+        // Interpolate within the current section. Unmeasured headings use the global proportion.
+        private double MapScroll(ScrollViewer from, ScrollViewer to)
+        {
+            double fallback = from.VerticalOffset / from.ScrollableHeight * to.ScrollableHeight;
+            if (previewStale || lastRender == null || lastRender.Headings.Count == 0 ||
+                !source.IsArrangeValid || !preview.IsArrangeValid) return fallback;
+            bool inSource = from == sourceScroll;
+            int lo = 0, hi = lastRender.Headings.Count;
+            try
+            {
+                while (lo < hi)
+                {
+                    int mid = lo + (hi - lo) / 2;
+                    double y = ReadingHeadingOffset(mid, inSource, from);
+                    if (Double.IsNaN(y)) return fallback;
+                    if (y <= from.VerticalOffset) lo = mid + 1; else hi = mid;
+                }
+                double a = lo == 0 ? 0 : Math.Max(0, ReadingHeadingOffset(lo - 1, inSource, from));
+                double b = lo == lastRender.Headings.Count ? from.ScrollableHeight : Math.Min(from.ScrollableHeight, ReadingHeadingOffset(lo, inSource, from));
+                double c = lo == 0 ? 0 : Math.Max(0, ReadingHeadingOffset(lo - 1, !inSource, to));
+                double d = lo == lastRender.Headings.Count ? to.ScrollableHeight : Math.Min(to.ScrollableHeight, ReadingHeadingOffset(lo, !inSource, to));
+                if (!(b > a && d >= c)) return fallback;
+                return Math.Max(0, Math.Min(to.ScrollableHeight, c + (d-c) * (from.VerticalOffset-a) / (b-a)));
+            }
+            catch (InvalidOperationException) { return fallback; }
         }
 
         private bool suppressScrollSync;
@@ -412,7 +457,7 @@ namespace CodexMarkdownReader.UI
 
         private void RefreshDirtyStatus()
         {
-            if (fileMissing) SetStatus("原文件已不存在，保存时会重新创建", false);
+            if (checkpoint.Missing) SetStatus("原文件已不存在，保存时会重新创建", false);
             else SetStatus(IsDirty ? "未保存" : (String.IsNullOrEmpty(currentPath) ? "就绪" : "已保存"), false);
         }
 
@@ -423,11 +468,8 @@ namespace CodexMarkdownReader.UI
             positionText.Visibility = Visibility.Visible;
             string text = source.Text ?? "";
             int index = Math.Max(0, Math.Min(text.Length, source.SelectionStart));
-            int line = 0, lineStart = 0;
-            for (int i = 0; i < index; i++)
-            {
-                if (text[i] == '\n') { line++; lineStart = i + 1; }
-            }
+            int line = LogicalLineOf(index);
+            int lineStart = LogicalLineStart(line);
             string position = "行 " + (line + 1).ToString(CultureInfo.InvariantCulture) + "，列 " + (index - lineStart + 1).ToString(CultureInfo.InvariantCulture);
             if (source.SelectionLength > 0) position += "（已选 " + TextUtil.CountTextUnits(source.SelectedText).ToString(CultureInfo.InvariantCulture) + " 字）";
             positionText.Text = position;
@@ -436,26 +478,27 @@ namespace CodexMarkdownReader.UI
         /// <summary>Character index where a logical (unwrapped) line starts; -1 when out of range.</summary>
         private int LogicalLineStart(int line)
         {
-            string text = source.Text ?? "";
-            if (line <= 0) return 0;
-            int current = 0;
-            for (int i = 0; i < text.Length; i++)
-            {
-                if (text[i] != '\n') continue;
-                current++;
-                if (current == line) return i + 1;
-            }
-            return -1;
+            EnsureLineIndex();
+            return line <= 0 ? 0 : line >= logicalStarts.Count ? -1 : logicalStarts[line];
         }
 
-        /// <summary>Logical (unwrapped) line containing a character index.</summary>
+        private readonly System.Collections.Generic.List<int> logicalStarts = new System.Collections.Generic.List<int>();
+        private string indexedText;
+        private void EnsureLineIndex()
+        {
+            string value = source.Text ?? "";
+            if (Object.ReferenceEquals(value, indexedText)) return;
+            indexedText = value;
+            logicalStarts.Clear();
+            logicalStarts.Add(0);
+            for (int i = 0; i < value.Length; i++) if (value[i] == '\n') logicalStarts.Add(i + 1);
+        }
+
         private int LogicalLineOf(int index)
         {
-            string text = source.Text ?? "";
-            int line = 0;
-            int limit = Math.Min(index, text.Length);
-            for (int i = 0; i < limit; i++) if (text[i] == '\n') line++;
-            return line;
+            EnsureLineIndex();
+            int line = logicalStarts.BinarySearch(Math.Max(0, index));
+            return line < 0 ? ~line - 1 : line;
         }
 
         private void UpdateWordCount()

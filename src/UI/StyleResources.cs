@@ -50,10 +50,12 @@ namespace CodexMarkdownReader.UI
           <ControlTemplate.Triggers>
             <Trigger Property='IsMouseOver' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource Hover}'/>
+              <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
               <Setter Property='Foreground' Value='{DynamicResource Text}'/>
             </Trigger>
             <Trigger Property='IsPressed' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource Pressed}'/>
+              <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
             </Trigger>
             <Trigger Property='IsEnabled' Value='False'>
               <Setter Property='Opacity' Value='0.35'/>
@@ -79,10 +81,12 @@ namespace CodexMarkdownReader.UI
           <ControlTemplate.Triggers>
             <Trigger Property='IsMouseOver' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource Hover}'/>
+              <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
               <Setter Property='Foreground' Value='{DynamicResource Text}'/>
             </Trigger>
             <Trigger Property='IsChecked' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource AccentSoft}'/>
+              <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
               <Setter Property='Foreground' Value='{DynamicResource Accent}'/>
             </Trigger>
             <Trigger Property='IsEnabled' Value='False'>
@@ -114,9 +118,11 @@ namespace CodexMarkdownReader.UI
           <ControlTemplate.Triggers>
             <Trigger Property='IsMouseOver' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource Hover}'/>
+              <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
             </Trigger>
             <Trigger Property='IsPressed' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource Pressed}'/>
+              <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
             </Trigger>
             <Trigger Property='IsEnabled' Value='False'>
               <Setter Property='Opacity' Value='0.4'/>
@@ -177,6 +183,7 @@ namespace CodexMarkdownReader.UI
           <ControlTemplate.Triggers>
             <Trigger Property='IsMouseOver' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource Hover}'/>
+              <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
               <Setter Property='Foreground' Value='{DynamicResource Text}'/>
             </Trigger>
           </ControlTemplate.Triggers>
@@ -220,9 +227,11 @@ namespace CodexMarkdownReader.UI
           <ControlTemplate.Triggers>
             <Trigger Property='IsMouseOver' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource Hover}'/>
+              <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
             </Trigger>
             <Trigger Property='IsPressed' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource Pressed}'/>
+              <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -348,6 +357,7 @@ namespace CodexMarkdownReader.UI
           <ControlTemplate.Triggers>
             <Trigger Property='IsHighlighted' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource Hover}'/>
+              <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
             </Trigger>
             <Trigger Property='IsChecked' Value='True'>
               <Setter TargetName='check' Property='Visibility' Value='Visible'/>
@@ -409,7 +419,7 @@ namespace CodexMarkdownReader.UI
           <Border x:Name='thumb' Background='{TemplateBinding Background}' CornerRadius='4' Margin='3' SnapsToDevicePixels='True'/>
           <ControlTemplate.Triggers>
             <Trigger Property='IsMouseOver' Value='True'>
-              <Setter TargetName='thumb' Property='Background' Value='{DynamicResource ScrollThumbActive}'/>
+              <Setter TargetName='thumb' Property='Background' Value='{DynamicResource ScrollThumbHover}'/>
             </Trigger>
             <Trigger Property='IsDragging' Value='True'>
               <Setter TargetName='thumb' Property='Background' Value='{DynamicResource ScrollThumbActive}'/>
@@ -567,10 +577,12 @@ namespace CodexMarkdownReader.UI
           <ControlTemplate.Triggers>
             <Trigger Property='IsMouseOver' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource Hover}'/>
+              <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
               <Setter Property='Foreground' Value='{DynamicResource Text}'/>
             </Trigger>
             <Trigger Property='IsSelected' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource AccentSoft}'/>
+              <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
               <Setter Property='Foreground' Value='{DynamicResource Text}'/>
             </Trigger>
           </ControlTemplate.Triggers>

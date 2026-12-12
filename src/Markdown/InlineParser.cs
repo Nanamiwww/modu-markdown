@@ -170,7 +170,9 @@ namespace CodexMarkdownReader.Markdown
                             if (trailing >= 2) { plain.Length -= trailing; FlushHardBreak(nodes, plain); i++; continue; }
                             plain.Length -= trailing;
                             char before = PreviousVisibleChar(s, i);
-                            char after = i + 1 < n ? s[i + 1] : ' ';
+                            int nextVisible = i + 1;
+                        while (nextVisible < n && "*_~".IndexOf(s[nextVisible]) >= 0) nextVisible++;
+                        char after = nextVisible < n ? s[nextVisible] : ' ';
                             if (TextUtil.IsCjk(before) && TextUtil.IsCjk(after)) { i++; continue; }
                             Flush(nodes, plain);
                             nodes.Add(new Inline(InlineKind.SoftBreak));
@@ -232,7 +234,7 @@ namespace CodexMarkdownReader.Markdown
 
         private static char PreviousVisibleChar(string s, int index)
         {
-            for (int k = index - 1; k >= 0; k--) if (s[k] != ' ') return s[k];
+            for (int k = index - 1; k >= 0; k--) if (s[k] != ' ' && "*_~".IndexOf(s[k]) < 0) return s[k];
             return ' ';
         }
 
@@ -264,8 +266,10 @@ namespace CodexMarkdownReader.Markdown
         {
             char before = start > 0 ? s[start - 1] : '\n';
             char after = start + run < s.Length ? s[start + run] : '\n';
-            bool leftFlanking = !IsFlankSpace(after) && (!IsFlankPunctuation(after) || IsFlankSpace(before) || IsFlankPunctuation(before));
-            bool rightFlanking = !IsFlankSpace(before) && (!IsFlankPunctuation(before) || IsFlankSpace(after) || IsFlankPunctuation(after));
+            bool beforePunct = c == '_' ? TextUtil.IsPunctuation(before) && !TextUtil.IsHan(before) : IsFlankPunctuation(before);
+            bool afterPunct = c == '_' ? TextUtil.IsPunctuation(after) && !TextUtil.IsHan(after) : IsFlankPunctuation(after);
+            bool leftFlanking = !IsFlankSpace(after) && (!afterPunct || IsFlankSpace(before) || beforePunct);
+            bool rightFlanking = !IsFlankSpace(before) && (!beforePunct || IsFlankSpace(after) || afterPunct);
             Inline node = Inline.MakeText(new string(c, run));
             node.IsDelimiter = true;
             node.DelimiterChar = c;
@@ -273,8 +277,8 @@ namespace CodexMarkdownReader.Markdown
             node.DelimiterOriginal = run;
             if (c == '_')
             {
-                node.CanOpen = leftFlanking && (!rightFlanking || IsFlankPunctuation(before));
-                node.CanClose = rightFlanking && (!leftFlanking || IsFlankPunctuation(after));
+                node.CanOpen = leftFlanking && (!rightFlanking || beforePunct);
+                node.CanClose = rightFlanking && (!leftFlanking || afterPunct);
             }
             else
             {
@@ -654,26 +658,28 @@ namespace CodexMarkdownReader.Markdown
             return i > 0 && i + 1 < s.Length && Char.IsDigit(s[i - 1]) && Char.IsDigit(s[i + 1]);
         }
 
-        private static readonly Dictionary<string, Regex> ClosingTagPatterns = new Dictionary<string, Regex>();
-
         private int FindClosingTag(string s, int from, string name)
         {
             TextMemo memo = MemoFor(s);
-            ForwardSearch search;
-            if (!memo.ClosingTags.TryGetValue(name, out search)) { search = new ForwardSearch(); memo.ClosingTags[name] = search; }
-            int cached;
-            if (search.TryReuse(from, out cached)) return cached;
-            Regex close;
-            lock (ClosingTagPatterns)
+            if (memo.TagEnds == null)
             {
-                if (!ClosingTagPatterns.TryGetValue(name, out close))
+                memo.TagEnds = new Dictionary<int, int>();
+                Dictionary<string, Stack<int>> tags = new Dictionary<string, Stack<int>>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < s.Length; i++)
                 {
-                    close = new Regex(@"</" + Regex.Escape(name) + @"\s*>", RegexOptions.IgnoreCase);
-                    ClosingTagPatterns[name] = close;
+                    if (s[i] != '<') continue;
+                    Match match = SafeTag.Match(s, i);
+                    if (!match.Success || match.Groups[3].Value.Contains("/")) continue;
+                    string key = match.Groups[2].Value;
+                    Stack<int> stack;
+                    if (!tags.TryGetValue(key, out stack)) tags[key] = stack = new Stack<int>();
+                    if (match.Groups[1].Length == 0) stack.Push(i + match.Length);
+                    else if (stack.Count != 0) memo.TagEnds[stack.Pop()] = i;
+                    i += match.Length - 1;
                 }
             }
-            Match match = close.Match(s, from);
-            return match.Success ? search.Remember(from, match.Index, match.Index) : search.Remember(from, -1, s.Length);
+            int end;
+            return memo.TagEnds.TryGetValue(from, out end) ? end : -1;
         }
 
         // ------------------------------------------------------------------ autolinks
@@ -920,7 +926,10 @@ namespace CodexMarkdownReader.Markdown
             int end = FindInlineMathClose(value, start + 1, true);
             if (end < 0) return false;
             string content = value.Substring(start + 1, end - start - 1);
-            if (IsObviousCurrency(content)) return false;
+            // Paired numeric dollars are formulas. A price must not consume the next formula's opener.
+            if (Char.IsDigit(value[start + 1]) && Regex.IsMatch(content, @"^\d[\d,.]*(?:\s|[，。；：])") &&
+                (content.IndexOf('$') >= 0 || (end + 1 < value.Length && !Char.IsWhiteSpace(value[end + 1]) &&
+                    value.IndexOf('$', end + 1) >= 0))) return false;
             expression = content; consumed = end - start + 1; return true;
         }
 
@@ -1054,7 +1063,7 @@ namespace CodexMarkdownReader.Markdown
             /// <summary>Per '[': 0 = not scanned yet, -1 = never closed, otherwise index of the closing ']' + 1.</summary>
             public int[] LabelEnds;
             public readonly Dictionary<int, ForwardSearch> Backticks = new Dictionary<int, ForwardSearch>();
-            public readonly Dictionary<string, ForwardSearch> ClosingTags = new Dictionary<string, ForwardSearch>();
+            public Dictionary<int, int> TagEnds;
             public readonly Dictionary<char, ForwardSearch> NextChar = new Dictionary<char, ForwardSearch>();
             public readonly ForwardSearch DollarClose = new ForwardSearch();
             public readonly ForwardSearch ParenMathClose = new ForwardSearch();
@@ -1110,9 +1119,18 @@ namespace CodexMarkdownReader.Markdown
             return known > 0 ? known - 1 : -1;
         }
 
-        private static bool IsObviousCurrency(string value)
+        internal static InlineParser TableScanner(string text)
         {
-            return Regex.IsMatch(value.Trim(), @"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?$");
+            InlineParser parser = new InlineParser(null);
+            parser.scanBudget = 16L * text.Length + 1024;
+            return parser;
+        }
+
+        internal int MathSpan(string value, int from)
+        {
+            int consumed;
+            string formula;
+            return TryReadInlineMath(value, from, out formula, out consumed) ? consumed : 0;
         }
     }
 }

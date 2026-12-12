@@ -25,8 +25,11 @@ namespace CodexMarkdownReader.Rendering
         };
 
         /// <summary>\ce{...}: 2H2 + O2 -> 2H2O, SO4^2-, [Cu(NH3)4]^2+, CuSO4*5H2O, ^{14}_{6}C, A <=>[cat.][\Delta] B, CO2 ^, AgCl v.</summary>
-        public static string Chemistry(string input)
+        public static string Chemistry(string input) { return Chemistry(input, 0); }
+
+        private static string Chemistry(string input, int depth)
         {
+            if (depth >= 32 || (input != null && input.Length > 40000)) throw new NotSupportedException("化学式条件嵌套过深或过长");
             string text = input ?? "";
             StringBuilder tex = new StringBuilder();
             bool previousIsPart = false;
@@ -45,8 +48,8 @@ namespace CodexMarkdownReader.Rendering
                     string above = ReadBracket(text, ref i);
                     string below = above == null ? null : ReadBracket(text, ref i);
                     tex.Append(ArrowCommands[arrow]);
-                    if (below != null) tex.Append('[').Append(Label(below)).Append(']');
-                    tex.Append('{').Append(above == null ? "" : Label(above)).Append('}');
+                    if (below != null) tex.Append('[').Append(Label(below, depth)).Append(']');
+                    tex.Append('{').Append(above == null ? "" : Label(above, depth)).Append('}');
                     previousIsPart = false;
                     continue;
                 }
@@ -61,6 +64,7 @@ namespace CodexMarkdownReader.Rendering
                 tex.Append(Species(word));
                 previousIsPart = true;
             }
+            if (tex.Length > 40000) throw new NotSupportedException("化学式展开过长");
             return tex.ToString();
         }
 
@@ -96,12 +100,12 @@ namespace CodexMarkdownReader.Rendering
         }
 
         /// <summary>Arrow conditions are chemistry too (H2O, \Delta), except {text} and $math$.</summary>
-        private static string Label(string label)
+        private static string Label(string label, int depth)
         {
             string trimmed = label.Trim();
             if (trimmed.Length >= 2 && trimmed[0] == '{' && trimmed[trimmed.Length - 1] == '}') return "\\text{" + trimmed.Substring(1, trimmed.Length - 2) + "}";
             if (trimmed.Length >= 2 && trimmed[0] == '$' && trimmed[trimmed.Length - 1] == '$') return trimmed.Substring(1, trimmed.Length - 2);
-            return Chemistry(trimmed);
+            return Chemistry(trimmed, depth + 1);
         }
 
         /// <summary>End of a word: white space or an arrow at the top level of brackets, braces and $math$.</summary>
@@ -175,6 +179,13 @@ namespace CodexMarkdownReader.Rendering
                 {
                     int start = i;
                     while (i < n && Char.IsDigit(word[i])) i++;
+                    // A full stop before a water molecule also occurs in older hydrate notation (CuSO4.5H2O).
+                    if (afterAtom && i + 1 < n && word[i] == '.' && Char.IsDigit(word[i + 1]))
+                    {
+                        int end = i + 1;
+                        while (end < n && Char.IsDigit(word[end])) end++;
+                        if (word[start] == '0' || !word.Substring(end).StartsWith("H2O", StringComparison.Ordinal)) i = end;
+                    }
                     if (afterAtom) tex.Append("_{").Append(word, start, i - start).Append('}');
                     else tex.Append(word, start, i - start);
                     continue;
@@ -225,7 +236,8 @@ namespace CodexMarkdownReader.Rendering
                         {
                             int j = i;
                             while (j < n && (word[j] == '+' || word[j] == '-')) j++;
-                            bool atEnd = j >= n || word[j] == ')' || word[j] == ']' || word[j] == '(';
+                            bool atEnd = j >= n || word[j] == ')' || word[j] == ']' || (word[j] == '(' &&
+                            Regex.IsMatch(word.Substring(j), @"^\((?:aq|s|l|g|cr|am|sol|liq)\)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
                             if (!atEnd)
                             {
                                 // Inside a formula: a single bond (CH3-CH3) or a plus sign.
@@ -626,6 +638,53 @@ namespace CodexMarkdownReader.Rendering
         /// \si{...} / \unit{...}: \kilo\gram\per\metre\squared or the literal form kg.m/s^2. Nothing is dropped silently: a
         /// prefix, \per or power with no unit after it, or a \squared with none before it, shows the formula as written.
         /// </summary>
+        // Keep unsupported options visible via the normal formula fallback instead of changing the value silently.
+        internal static string QuantityOptions(string number, string units, string before, string options)
+        {
+            bool fraction = false, round = false;
+            int digits = 2;
+            bool explicitDigits = false;
+            string spec = options ?? "";
+            foreach (string item in spec.Split(','))
+            {
+                if (String.IsNullOrWhiteSpace(item)) continue;
+                string[] kv = item.Split('=');
+                string key = kv[0].Trim(), value = kv.Length == 2 ? kv[1].Trim() : "";
+                if (key == "per-mode" && units != null && (value == "fraction" || value == "reciprocal")) fraction = value == "fraction";
+                else if (key == "round-mode" && number != null && (value == "places" || value == "none")) round = value == "places";
+                else if (key == "round-precision" && number != null && Int32.TryParse(value, out digits) && digits >= 0 && digits <= 15) { explicitDigits = true; }
+                else throw new NotSupportedException("暂不支持单位选项 " + key);
+            }
+            if (round)
+            {
+                decimal raw;
+                string literal = number.Trim();
+                if (literal.Length > 28 || !Decimal.TryParse(literal, NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingSign,
+                    CultureInfo.InvariantCulture, out raw)) throw new NotSupportedException("请直接指定舍入后的数值");
+                // Do not invent trailing significant zeros unless precision was specified.
+                if (explicitDigits || Math.Round(raw, digits, MidpointRounding.AwayFromZero) != raw)
+                    number = Math.Round(raw, digits, MidpointRounding.AwayFromZero).ToString("F" + digits, CultureInfo.InvariantCulture);
+            }
+            if (units == null) return Number(number);
+            if (!fraction) return number == null ? Units(units) : Quantity(number, units, before);
+            string[] pieces = Regex.Split(units, @"\\per(?![A-Za-z])");
+            if (pieces.Length == 1)
+            {
+                if (units.IndexOf('/') >= 0) throw new NotSupportedException("分数单位请用 \\per");
+                return number == null ? Units(units) : Quantity(number, units, before);
+            }
+            StringBuilder bottom = new StringBuilder();
+            for (int i = 1; i < pieces.Length; i++)
+            {
+                if (String.IsNullOrWhiteSpace(pieces[i])) throw new NotSupportedException("缺少分母单位");
+                if (bottom.Length > 0) bottom.Append("\\,");
+                bottom.Append(Units(pieces[i]));
+            }
+            string top = String.IsNullOrWhiteSpace(pieces[0]) ? "1" : Units(pieces[0]);
+            return (String.IsNullOrEmpty(before) ? "" : Units(before) + "\\,") +
+                (number == null ? "" : Number(number, true) + "\\,") + "\\frac{" + top + "}{" + bottom + "}";
+        }
+
         public static string Units(string input)
         {
             string text = (input ?? "").Trim();
@@ -688,6 +747,7 @@ namespace CodexMarkdownReader.Rendering
                     case "highlight":
                         color = Group(text, ref i).Trim();
                         if (color.Length == 0) color = null;
+                            else if (!Regex.IsMatch(color, @"^(?:[a-zA-Z]{1,32}|#[0-9a-fA-F]{6})$")) throw new NotSupportedException("无法识别单位颜色");
                         continue;
                 }
                 string symbol;

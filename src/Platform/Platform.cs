@@ -38,7 +38,61 @@ internal static class DefaultAppIntegration
         return SamePath(executable, CurrentExecutablePath()) ? DefaultAssociationState.Default : DefaultAssociationState.NotDefault;
     }
 
-    public static bool RegisterAndOpenSettings(out string error)
+    internal static bool IsTemporaryInstallation()
+        {
+            try
+            {
+                string path = CurrentExecutablePath();
+                return path.StartsWith(Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)
+                    || new DriveInfo(Path.GetPathRoot(path)).DriveType != DriveType.Fixed;
+            }
+            catch { return true; }
+        }
+
+        // Only undo registrations still pointing at this copy. Windows owns the user's default-app choice.
+        internal static bool Unregister(out string message)
+        {
+            string prog = @"Software\Classes\" + ProgId;
+            try
+            {
+                string quoted = "\"" + CurrentExecutablePath() + "\"";
+                using (var command = Registry.CurrentUser.OpenSubKey(prog + @"\shell\open\command"))
+                {
+                    if (command == null || !String.Equals(command.GetValue("") as string, quoted + " \"%1\"", StringComparison.OrdinalIgnoreCase))
+                    { message = "未找到指向当前程序的注册信息。"; return false; }
+                }
+                foreach (string extension in MarkdownExtensions)
+                    using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Classes\" + extension + @"\OpenWithProgids", true))
+                        if (key != null) key.DeleteValue(ProgId, false);
+                using (var cap = Registry.CurrentUser.OpenSubKey(CapabilitiesPath, true))
+                    if (cap != null && String.Equals(cap.GetValue("ApplicationIcon") as string, quoted + ",0", StringComparison.OrdinalIgnoreCase))
+                    {
+                        using (var registered = Registry.CurrentUser.OpenSubKey(@"Software\RegisteredApplications", true))
+                            if (registered != null && (registered.GetValue(RegisteredAppName) as string) == CapabilitiesPath) registered.DeleteValue(RegisteredAppName, false);
+                        using (var assoc = cap.OpenSubKey("FileAssociations", true))
+                            if (assoc != null) foreach (string ext in MarkdownExtensions)
+                                if ((assoc.GetValue(ext) as string) == ProgId) assoc.DeleteValue(ext, false);
+                        foreach (string name in new string[] { "ApplicationIcon", "ApplicationName", "ApplicationDescription" }) cap.DeleteValue(name, false);
+                    }
+                foreach (string key in new string[] { prog + @"\shell\open\command", prog + @"\shell\open", prog + @"\shell", prog + @"\DefaultIcon", prog, CapabilitiesPath + @"\FileAssociations", CapabilitiesPath })
+                {
+                    using (var entry = Registry.CurrentUser.OpenSubKey(key, true))
+                    {
+                        if (entry == null) continue;
+                        string data = entry.GetValue("") as string;
+                        if (data == quoted + " \"%1\"" || data == quoted + ",0" || data == "open" || data == "Markdown 文档") entry.DeleteValue("", false);
+                        if (entry.ValueCount != 0 || entry.SubKeyCount != 0) continue;
+                    }
+                    Registry.CurrentUser.DeleteSubKey(key, false);
+                }
+                SHChangeNotify(ShcneAssocChanged, 0, IntPtr.Zero, IntPtr.Zero);
+                message = "当前程序已取消注册。可在 Windows 设置中选择新的默认应用。";
+                return true;
+            }
+            catch (Exception ex) { message = ex.Message; return false; }
+        }
+
+        public static bool RegisterAndOpenSettings(out string error)
     {
         error = "";
         string executable = CurrentExecutablePath();
@@ -195,10 +249,11 @@ internal static class NativeWindowVisuals
             int renderingEnabled = 2;
             DwmSetWindowAttribute(window, 2, ref renderingEnabled, sizeof(int));
             int darkMode = dark ? 1 : 0;
-            DwmSetWindowAttribute(window, 20, ref darkMode, sizeof(int));
+            if (DwmSetWindowAttribute(window, 20, ref darkMode, sizeof(int)) != 0)
+                    DwmSetWindowAttribute(window, 19, ref darkMode, sizeof(int));
             int cornerPreference = maximized ? 1 : 3;
             DwmSetWindowAttribute(window, 33, ref cornerPreference, sizeof(int));
-            int borderColor = maximized ? unchecked((int)0xFFFFFFFE) : (dark ? 0x004B4139 : 0x00C7BEB8);
+            int borderColor = SystemParameters.HighContrast ? -1 : maximized ? unchecked((int)0xFFFFFFFE) : (dark ? 0x004B4139 : 0x00C7BEB8);
             DwmSetWindowAttribute(window, 34, ref borderColor, sizeof(int));
             Margins margins = new Margins();
             int frame = maximized ? 0 : 1;
@@ -228,14 +283,11 @@ public static class DragDropSupport
         foreach (string candidate in files)
         {
             if (String.IsNullOrWhiteSpace(candidate) || (requireExistingFile && !File.Exists(candidate))) continue;
-            string extension;
-            try { extension = Path.GetExtension(candidate).ToLowerInvariant(); }
-            catch { continue; }
-            if (extension == ".md" || extension == ".markdown" || extension == ".mdown" || extension == ".mkd" || extension == ".txt")
-            {
-                path = Path.GetFullPath(candidate);
-                return true;
-            }
+            if (!Rendering.LinkPolicy.IsMarkdownPath(candidate)) continue;
+            try { path = Path.GetFullPath(candidate); return true; }
+            catch (ArgumentException) { }
+            catch (NotSupportedException) { }
+            catch (IOException) { }
         }
         return false;
     }

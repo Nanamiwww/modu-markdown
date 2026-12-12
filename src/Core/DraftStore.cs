@@ -55,6 +55,7 @@ namespace CodexMarkdownReader.Core
         public DraftSession()
         {
             id = Guid.NewGuid().ToString("N");
+            if (AppSettings.PrivateSession) return;
             try
             {
                 Directory.CreateDirectory(DraftDirectory);
@@ -83,7 +84,10 @@ namespace CodexMarkdownReader.Core
         {
             try
             {
+                if (AppSettings.PrivateSession) return false;
                 Directory.CreateDirectory(DraftDirectory);
+                if (lockStream == null) lockStream = TryClaim(LockPath(id));
+                if (lockStream == null) return false;
                 StringBuilder builder = new StringBuilder();
                 builder.Append(Header).Append('\n');
                 builder.Append("path=").Append(AppSettings.Encode(documentPath ?? "")).Append('\n');
@@ -96,7 +100,12 @@ namespace CodexMarkdownReader.Core
                 builder.Append("---\n");
                 builder.Append(text ?? "");
                 string temporary = DraftPath + ".tmp";
-                File.WriteAllText(temporary, builder.ToString(), new UTF8Encoding(false));
+                using (FileStream stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    byte[] bytes = new UTF8Encoding(false).GetBytes(builder.ToString());
+                    stream.Write(bytes, 0, bytes.Length);
+                    stream.Flush(true);
+                }
                 if (File.Exists(DraftPath))
                     TextFileCodec.ReplaceFromSameDirectory(temporary, DraftPath);
                 else File.Move(temporary, DraftPath);
@@ -107,6 +116,7 @@ namespace CodexMarkdownReader.Core
 
         public void Delete()
         {
+            if (AppSettings.PrivateSession) return;
             try { if (File.Exists(DraftPath)) File.Delete(DraftPath); } catch { }
         }
 
@@ -123,6 +133,7 @@ namespace CodexMarkdownReader.Core
         public static List<DraftInfo> ClaimOrphans(string ownId)
         {
             List<DraftInfo> result = new List<DraftInfo>();
+            if (AppSettings.PrivateSession) return result;
             try
             {
                 string legacy = Path.Combine(AppSettings.DataDirectory, "draft.md~");

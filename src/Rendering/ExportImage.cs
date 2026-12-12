@@ -8,7 +8,7 @@ namespace CodexMarkdownReader.Rendering
 {
     internal static class ExportImage
     {
-        public static string Read(string path)
+        public static string Read(string path, bool compactPhotos = false)
         {
             if (String.IsNullOrEmpty(path) || LinkPolicy.IsDevicePath(path)) return null;
             try
@@ -25,14 +25,15 @@ namespace CodexMarkdownReader.Rendering
                 {
                     if (input.Length == 0 || input.Length > ImageCache.MaxFileBytes) return null;
                     bool gif = extension == ".gif";
+                    bool jpeg = compactPhotos && (extension == ".jpeg" || extension == ".jpg");
                     if (gif) WriteGif(input, clean);
                     else
                     {
                         if (!IsStaticImage(input, extension)) return null;
                         input.Position = 0;
-                        WritePixels(input, clean);
+                        WritePixels(input, clean, jpeg);
                     }
-                    return "data:image/" + (gif ? "gif" : "png") + ";base64," +
+                    return "data:image/" + (gif ? "gif" : jpeg ? "jpeg" : "png") + ";base64," +
                         Convert.ToBase64String(clean.GetBuffer(), 0, checked((int)clean.Length));
                 }
             }
@@ -53,7 +54,7 @@ namespace CodexMarkdownReader.Rendering
                     while (input.Position + 12 <= input.Length)
                     {
                         byte[] chunk = ReadExact(reader, 8);
-                        long n = ((long)chunk[0] << 24) | (chunk[1] << 16) | (chunk[2] << 8) | chunk[3];
+                        long n = ((long)chunk[0] << 24) | ((long)chunk[1] << 16) | ((long)chunk[2] << 8) | chunk[3];
                         string kind = Encoding.ASCII.GetString(chunk, 4, 4);
                         if (kind == "acTL" || n + 4 > input.Length - input.Position) return false;
                         if (kind == "IDAT") return true;
@@ -67,7 +68,7 @@ namespace CodexMarkdownReader.Rendering
                     return (reader.ReadByte() & 2) == 0;
                 case ".avif":
                     if (Encoding.ASCII.GetString(h, 4, 4) != "ftyp") return false;
-                    long length = ((long)h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3];
+                    long length = ((long)h[0] << 24) | ((long)h[1] << 16) | ((long)h[2] << 8) | h[3];
                     if (length < 16 || length > input.Length || length > 4096) return false;
                     input.Position = 8;
                     string brands = Encoding.ASCII.GetString(ReadExact(reader, (int)length - 8));
@@ -84,7 +85,42 @@ namespace CodexMarkdownReader.Rendering
 
         // Decode pixels into an independent frame. No source thumbnail, profile, EXIF,
         // arbitrary text chunks or bytes beyond the image are handed to the new encoder.
-        private static void WritePixels(Stream input, Stream output)
+        internal static int Orientation(BitmapDecoder decoder, BitmapFrame frame)
+        {
+            try
+            {
+                int orientation = 1;
+                if (decoder is JpegBitmapDecoder || decoder is TiffBitmapDecoder)
+                {
+                    BitmapMetadata meta = frame.Metadata as BitmapMetadata;
+                    string query = decoder is JpegBitmapDecoder ? "/app1/ifd/{ushort=274}" : "/ifd/{ushort=274}";
+                    object value = meta == null ? null : meta.GetQuery(query);
+                    if (value is ushort) orientation = (ushort)value;
+                }
+    
+                return orientation >= 1 && orientation <= 8 ? orientation : 1;
+            }
+            catch (Exception) { return 1; }
+        }
+
+        internal static BitmapSource Orient(BitmapSource pixels, int orientation)
+        {
+            Matrix matrix = Matrix.Identity;
+            switch (orientation)
+            {
+                case 2: matrix.Scale(-1, 1); break;
+                case 3: matrix.Scale(-1, -1); break;
+                case 4: matrix.Scale(1, -1); break;
+                case 5: matrix = new Matrix(0, 1, 1, 0, 0, 0); break;
+                case 6: matrix.Rotate(90); break;
+                case 7: matrix = new Matrix(0, -1, -1, 0, 0, 0); break;
+                case 8: matrix.Rotate(270); break;
+            }
+            if (!matrix.IsIdentity) pixels = new TransformedBitmap(pixels, new MatrixTransform(matrix));
+            return pixels;
+        }
+
+        private static void WritePixels(Stream input, Stream output, bool jpeg)
         {
             var decoder = BitmapDecoder.Create(input, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
             BitmapFrame frame = decoder.Frames[0];
@@ -96,14 +132,7 @@ namespace CodexMarkdownReader.Rendering
             else if (decoder.Frames.Count != 1) throw new NotSupportedException();
             long sourcePixels = (long)frame.PixelWidth * frame.PixelHeight;
             if (sourcePixels <= 0 || sourcePixels > ImageCache.MaxSourcePixels) throw new NotSupportedException();
-            int orientation = 1;
-            if (decoder is JpegBitmapDecoder || decoder is TiffBitmapDecoder)
-            {
-                BitmapMetadata meta = frame.Metadata as BitmapMetadata;
-                string query = decoder is JpegBitmapDecoder ? "/app1/ifd/{ushort=274}" : "/ifd/{ushort=274}";
-                object value = meta == null ? null : meta.GetQuery(query);
-                if (value is ushort) orientation = (ushort)value;
-            }
+            int orientation = Orientation(decoder, frame);
             BitmapSource decoded = frame;
             if (sourcePixels > ImageCache.MaxDecodePixels)
             {
@@ -122,23 +151,12 @@ namespace CodexMarkdownReader.Rendering
             PixelFormat format = decoded.Format == PixelFormats.Gray16 ? PixelFormats.Gray16 :
                 decoded.Format.BitsPerPixel > 32 ? PixelFormats.Rgba64 : PixelFormats.Bgra32;
             BitmapSource pixels = new FormatConvertedBitmap(decoded, format, null, 0);
-            Matrix matrix = Matrix.Identity;
-            switch (orientation)
-            {
-                case 2: matrix.Scale(-1, 1); break;
-                case 3: matrix.Scale(-1, -1); break;
-                case 4: matrix.Scale(1, -1); break;
-                case 5: matrix = new Matrix(0, 1, 1, 0, 0, 0); break;
-                case 6: matrix.Rotate(90); break;
-                case 7: matrix = new Matrix(0, -1, -1, 0, 0, 0); break;
-                case 8: matrix.Rotate(270); break;
-            }
-            if (!matrix.IsIdentity) pixels = new TransformedBitmap(pixels, new MatrixTransform(matrix));
+            pixels = Orient(pixels, orientation);
             int stride = checked(pixels.PixelWidth * format.BitsPerPixel / 8);
             byte[] buffer = new byte[checked(stride * pixels.PixelHeight)];
             pixels.CopyPixels(buffer, stride, 0);
             var clean = BitmapSource.Create(pixels.PixelWidth, pixels.PixelHeight, 96, 96, format, null, buffer, stride);
-            var encoder = new PngBitmapEncoder();
+            BitmapEncoder encoder = jpeg ? (BitmapEncoder)new JpegBitmapEncoder { QualityLevel = 92 } : new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(clean));
             encoder.Save(output);
         }
@@ -152,6 +170,9 @@ namespace CodexMarkdownReader.Rendering
             byte[] screen = ReadExact(reader, 13);
             string version = Encoding.ASCII.GetString(screen, 0, 6);
             if (version != "GIF89a" && version != "GIF87a") throw new InvalidDataException();
+            int width = BitConverter.ToUInt16(screen, 6), height = BitConverter.ToUInt16(screen, 8), frames = 0;
+            long pixelsUsed = 0;
+            if (width == 0 || height == 0 || (long)width * height > ImageCache.MaxDecodePixels) throw new InvalidDataException();
             writer.Write(screen);
             CopyPalette(reader, writer, screen[10]);
             bool hasFrame = false;
@@ -163,6 +184,11 @@ namespace CodexMarkdownReader.Rendering
                 {
                     writer.Write((byte)marker);
                     byte[] descriptor = ReadExact(reader, 9);
+                    int w = BitConverter.ToUInt16(descriptor, 4), h = BitConverter.ToUInt16(descriptor, 6);
+                    pixelsUsed += (long)width * height;
+                    if (w == 0 || h == 0 || w + BitConverter.ToUInt16(descriptor, 0) > width ||
+                        h + BitConverter.ToUInt16(descriptor, 2) > height || ++frames > 1000 ||
+                        pixelsUsed > 250000000) throw new InvalidDataException();
                     writer.Write(descriptor);
                     CopyPalette(reader, writer, descriptor[8]);
                     int minimum = reader.ReadByte();
