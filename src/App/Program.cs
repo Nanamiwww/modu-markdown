@@ -16,9 +16,9 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("墨读 Markdown")]
 [assembly: AssemblyProduct("墨读 Markdown")]
 [assembly: AssemblyCopyright("Copyright © 2026")]
-[assembly: AssemblyVersion("2.3.0.0")]
-[assembly: AssemblyFileVersion("2.3.0.0")]
-[assembly: AssemblyInformationalVersion("2.3")]
+[assembly: AssemblyVersion("2.3.1.2")]
+[assembly: AssemblyFileVersion("2.3.1.2")]
+[assembly: AssemblyInformationalVersion("2.3.1")]
 [assembly: ComVisible(false)]
 
 namespace CodexMarkdownReader
@@ -158,7 +158,7 @@ namespace CodexMarkdownReader
         public static AppSettings Settings { get; private set; }
         public static Palette Palette { get; private set; }
         public static ImageCache Images { get; private set; }
-        public static string Version { get { return "2.3"; } }
+        public static string Version { get { return "2.3.1"; } }
 
         public static void Initialize(Application app)
         {

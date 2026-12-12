@@ -7,6 +7,7 @@ namespace CodexMarkdownReader.UI
     /// <summary>Hooks used only by the built-in self-test (Tests/SelfTest.cs) to drive a window without showing it.</summary>
     public sealed partial class MainWindow
     {
+        internal void DeferPreviewReflowForTest() { DeferPreviewReflow(); }
         internal int HistoryCountForTest { get { return history.BackCount; } }
         internal bool IndentForTest(bool back) { return IndentSelection(back); }
         internal bool ListForTest() { return ContinueList(); }

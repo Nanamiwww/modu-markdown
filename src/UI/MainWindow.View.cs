@@ -254,7 +254,26 @@ namespace CodexMarkdownReader.UI
             UpdatePreviewPadding();
         }
 
-        /// <summary>Keeps the text column at a comfortable reading width and centers it.</summary>
+        // Center the viewport so WPF can reuse its line layout when the reading
+        // column fits in both the restored and maximized window.
+        // The ScrollViewer itself still spans the pane, so the scrollbar stays at its edge.
+        private ScrollContentPresenter previewPresenter;
+
+        // If the text itself must wrap at a new width, let the window frame resize first.
+        // No timer or bitmap: the existing viewer keeps its selection and remains scrollable.
+        private void DeferPreviewReflow()
+        {
+            ScrollContentPresenter host = previewPresenter;
+            if (host == null || host.ActualWidth <= 0 || viewMode == ViewMode.Source ||
+                host.ReadLocalValue(WidthProperty) != DependencyProperty.UnsetValue ||
+                previewScroll == null || previewScroll.ScrollableHeight <= 0) return;
+            host.Width = host.ActualWidth;
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+            {
+                host.ClearValue(WidthProperty);
+            }));
+        }
+
         private void UpdatePreviewPadding()
         {
             if (findOverlay != null && findBar != null && findBar.Visibility == Visibility.Visible) findOverlay.InvalidateVisual();
@@ -262,13 +281,23 @@ namespace CodexMarkdownReader.UI
             if (document == null) return;
             double zoom = Math.Max(0.5, preview.Zoom / 100.0);
             double available = (preview.ActualWidth - 14) / zoom;
-            if (available <= 0) return;
-            double minimum = available < 560 ? 22 : 40;
-            double horizontal = minimum;
-            if (settings.ReadingWidth > 0) horizontal = Math.Max(minimum, (available - settings.ReadingWidth) / 2);
-            Thickness current = document.PagePadding;
-            if (Math.Abs(current.Left - horizontal) > 0.5 || Math.Abs(current.Right - horizontal) > 0.5)
-                document.PagePadding = new Thickness(horizontal, 26, horizontal, 72);
+            double inset = available > 0 && available < 560 ? 22 : 40;
+            if (previewPresenter == null && previewScroll != null)
+            {
+                previewScroll.ApplyTemplate();
+                previewPresenter = previewScroll.Template == null ? null :
+                    previewScroll.Template.FindName("PART_ScrollContentPresenter", previewScroll) as ScrollContentPresenter;
+            }
+            if (previewPresenter != null)
+            {
+                double width = settings.ReadingWidth > 0
+                    ? Math.Max(settings.ReadingWidth + 80.0, document.MinPageWidth) * zoom : Double.PositiveInfinity;
+                if (previewPresenter.MaxWidth != width) previewPresenter.MaxWidth = width;
+            }
+            else if (settings.ReadingWidth > 0)
+                inset = Math.Max(inset, (available - settings.ReadingWidth) / 2);
+            Thickness wanted = new Thickness(inset, 26, inset, 72);
+            if (document.PagePadding != wanted) document.PagePadding = wanted;
         }
 
         private void SetReadingWidth(int width)
@@ -341,7 +370,9 @@ namespace CodexMarkdownReader.UI
             {
                 if (previewScroll != null) previewScroll.ScrollChanged -= PreviewScrollChanged;
                 previewScroll = foundPreview;
+                previewPresenter = null;
                 previewScroll.ScrollChanged += PreviewScrollChanged;
+                UpdatePreviewPadding();
             }
         }
 
@@ -349,7 +380,8 @@ namespace CodexMarkdownReader.UI
         {
             if (e.VerticalChange == 0) return;
             NoteReadingScroll(true, e);
-            SyncScroll(sourceScroll, previewScroll);
+            if (e.ViewportHeightChange == 0 && e.ViewportWidthChange == 0 && e.ExtentHeightChange == 0)
+                SyncScroll(sourceScroll, previewScroll);
             if (viewMode == ViewMode.Source) { scrollSpyTimer.Stop(); scrollSpyTimer.Start(); }
         }
 
@@ -357,7 +389,8 @@ namespace CodexMarkdownReader.UI
         {
             if (e.VerticalChange == 0) return;
             NoteReadingScroll(false, e);
-            SyncScroll(previewScroll, sourceScroll);
+            if (e.ViewportHeightChange == 0 && e.ViewportWidthChange == 0 && e.ExtentHeightChange == 0)
+                SyncScroll(previewScroll, sourceScroll);
             scrollSpyTimer.Stop();
             scrollSpyTimer.Start();
         }
