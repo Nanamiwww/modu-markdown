@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+
+PackageIdentifier: Nanamiwww.ModuMarkdown
+PackageVersion: 3.2.0
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+- RelativeFilePath: 墨读-3.2.0\ModuMarkdown.exe
+  PortableCommandAlias: ModuMarkdown
+Commands:
+- ModuMarkdown
+Installers:
+- Architecture: neutral
+  InstallerUrl: https://github.com/Nanamiwww/modu-markdown/releases/download/v3.2.0/ModuMarkdown-3.2.0-win.zip
+  InstallerSha256: B0259DBE7B4EDD360C808889237BA44A691D555AD778A6FF0D7F804E2F0724F8
+ManifestType: installer
+ManifestVersion: 1.28.0

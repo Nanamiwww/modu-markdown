@@ -1,2 +1,0 @@
-# Keep the embedded multiline BibTeX test input identical in Windows and source ZIP builds.
-/src/Tests/SelfTest.Science300.cs text eol=lf

@@ -1,0 +1,36 @@
+{
+    "version": "3.2.0",
+    "description": "Offline Markdown reader and editor with a Chinese interface, annotations and equation export.",
+    "homepage": "https://github.com/Nanamiwww/modu-markdown",
+    "license": "MIT",
+    "notes": [
+        "Requires Windows 10 or 11 and .NET Framework 4.8.",
+        "Keep notes outside the app directory. User data defaults to %LOCALAPPDATA%\\CodexMarkdownReader.",
+        "Close all reader windows before running scoop update modu-markdown."
+    ],
+    "url": "https://github.com/Nanamiwww/modu-markdown/releases/download/v3.2.0/ModuMarkdown-3.2.0-win.zip",
+    "hash": "b0259dbe7b4edd360c808889237ba44a691d555ad778a6ff0d7f804e2f0724f8",
+    "extract_dir": "墨读-3.2.0",
+    "bin": [
+        [
+            "ModuMarkdown.exe",
+            "ModuMarkdown",
+            "--no-update"
+        ]
+    ],
+    "shortcuts": [
+        [
+            "ModuMarkdown.exe",
+            "墨读 Markdown",
+            "--no-update"
+        ]
+    ],
+    "checkver": "github",
+    "autoupdate": {
+        "url": "https://github.com/Nanamiwww/modu-markdown/releases/download/v$version/ModuMarkdown-$version-win.zip",
+        "hash": {
+            "url": "$baseurl/SHA256SUMS.txt"
+        },
+        "extract_dir": "墨读-$version"
+    }
+}
