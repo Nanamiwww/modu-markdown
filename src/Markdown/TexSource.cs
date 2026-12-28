@@ -7,6 +7,13 @@ namespace CodexMarkdownReader.Markdown
     internal static class TexSource
     {
         private static readonly Regex MacroDefinition = new Regex(@"\\(?:newcommand|renewcommand|providecommand|DeclareRobustCommand|DeclareMathOperator|def|let)(?![a-zA-Z])", RegexOptions.Compiled);
+        private static readonly Regex HiddenArguments = new Regex(
+            @"\\(?:[hv]?phantom|class|cssId|style|href|require|label|ref|eqref|genfrac|hskip|mskip)(?![a-zA-Z])" +
+            @"|\\(?:\\|cr|newline|displaybreak|cfrac|framebox|fbox|smash|bbox|color|textcolor|colorbox|fcolorbox)\s*\[" +
+            @"|\\begin\s*\{\s*(?:d?array|subarray)\s*\}(?!\s*\{[\slcr|]+\})" +
+            @"|\\begin\s*\{\s*align(?:ed)?at\*?\s*\}(?!\s*\{\s*\d+\s*\})", RegexOptions.Compiled);
+        private static readonly Regex FinalLabel = new Regex(@"\\label\s*\{[^{}\\]*\}\s*\z", RegexOptions.Compiled);
+        private static readonly Regex EquationTag = new Regex(@"\\tag(?![a-zA-Z])", RegexOptions.Compiled);
 
         internal static bool MayDefineMacros(string markdown)
         {
@@ -20,9 +27,29 @@ namespace CodexMarkdownReader.Markdown
         internal static string ForSharing(string source, bool documentMayDefineMacros)
         {
             string clean = WithoutComments(source);
+            if (clean.IndexOf('\\') >= 0)
+            {
+                // A document-defined command may discard or conceal arbitrary
+                // arguments, even by redefining a built-in. Use its rendered
+                // text instead. A plain trailing equation label can be removed
+                // without rewriting the expression or changing script binding.
+                if (documentMayDefineMacros || MayDefineMacros(clean)) return null;
+                if (clean.IndexOf(@"\label", StringComparison.Ordinal) >= 0)
+                    clean = FinalLabel.Replace(clean, "").TrimEnd();
+                if (HiddenArguments.IsMatch(clean)) return null;
+                // Two tags on the same row can overwrite one another. A text
+                // scan cannot determine which survive nested rows, so use the
+                // typeset result for all multi-tag expressions.
+                if (clean.IndexOf(@"\tag", StringComparison.Ordinal) >= 0)
+                {
+                    Match first = EquationTag.Match(clean);
+                    if (first.Success && first.NextMatch().Success) return null;
+                }
+            }
             if (clean.IndexOf('%') < 0) return clean;
-            int depth = 0;
+            int depth = 0, open = -1;
             bool known = !documentMayDefineMacros, barePercent = false;
+            string command = null;
             for (int p = 0; p < clean.Length; p++)
             {
                 char c = clean[p];
@@ -31,17 +58,38 @@ namespace CodexMarkdownReader.Markdown
                     int start = ++p;
                     if (!IsLetter(clean[start])) continue;
                     while (p + 1 < clean.Length && IsLetter(clean[p + 1])) p++;
-                    if (LiteralArgumentCount(clean.Substring(start, p - start + 1)) == 0) known = false;
+                    command = clean.Substring(start, p - start + 1);
+                    // Hidden style/URL arguments and TeX embedded in chemistry have
+                    // different comment rules. Never publish their raw arguments.
+                    if (LiteralArgumentCount(command) == 0 || command == "class" || command == "style" ||
+                        command == "cssId" || command == "href" || command == "require") known = false;
                 }
-                else if (c == '{') depth++;
-                else if (c == '}') depth--;
+                else if (c == '{') { if (depth++ == 0) open = p; }
+                else if (c == '}') { if (--depth == 0) open = -1; }
+                else if (c == '$') known = false;
                 else if (c == '%')
                 {
                     barePercent = true;
-                    if (depth != 1) known = false;
+                    if (depth != 1 || open < 0 || !IsSimplePercent(clean, p, command)) known = false;
                 }
+                else if (c == '\n' && depth > 0 && (command == "ce" || command == "pu")) known = false;
             }
             return barePercent && !known ? null : clean;
+        }
+
+        private static bool IsSimplePercent(string text, int percent, string command)
+        {
+            if (command == "url")
+                return percent + 2 < text.Length && Uri.IsHexDigit(text[percent + 1]) && Uri.IsHexDigit(text[percent + 2]);
+            int previous = percent - 1;
+            while (previous >= 0 && (text[previous] == ' ' || text[previous] == '\t')) previous--;
+            if (previous < 0) return false;
+            if (command == "ce" || command == "pu") return Char.IsDigit(text[previous]);
+            // A bare percent as the complete unit is unambiguous. More elaborate
+            // cases use the typeset text, or a neutral description on failure.
+            int next = percent + 1;
+            while (next < text.Length && (text[next] == ' ' || text[next] == '\t')) next++;
+            return text[previous] == '{' && next < text.Length && text[next] == '}';
         }
 
         private static int LiteralArgumentCount(string name)
@@ -90,13 +138,18 @@ namespace CodexMarkdownReader.Markdown
             return end;
         }
 
-        internal static int FindBlockClose(string text, int from, string closer, out int reusableFrom)
+        internal static int FindBlockClose(string text, int from, string closer, out int reusableFrom, ref long remaining)
         {
+            // Unclosed multi-line arguments can invalidate the unsuccessful scan
+            // cache. Bound cumulative work across both delimiter kinds and nesting.
+            if (remaining <= 0) throw new InvalidOperationException("公式分隔符检查超出文档预算，请检查未闭合的公式或参数。");
             int candidate = NextBlockDelimiter(text, from, closer);
             reusableFrom = from;
+            remaining -= (candidate < 0 ? text.Length : candidate) - from + 1;
             if (candidate < 0) return -1;
-            int lineStart = Math.Max(from, text.LastIndexOf('\n', candidate) + 1);
+            int lineStart = Math.Max(from, text.LastIndexOf('\n', candidate, candidate - from + 1) + 1);
             if (text.IndexOf('%', lineStart, candidate - lineStart) < 0) return candidate;
+            int firstCandidate = candidate;
             Action<int, int> drop = delegate(int start, int end) {
                 if (candidate >= start && candidate < end) candidate = NextBlockDelimiter(text, end, closer);
             };
@@ -121,6 +174,7 @@ namespace CodexMarkdownReader.Markdown
                     }
                 }
             }
+            remaining -= Math.Max(0, Math.Max(p, candidate < 0 ? text.Length : candidate) - firstCandidate);
             return candidate;
         }
 
@@ -172,6 +226,10 @@ namespace CodexMarkdownReader.Markdown
             }
             for (int arg = 1; arg <= count; arg++)
             {
+                // Only commands whose parser calls ReadBracketText may consume an
+                // option here. For \ce, \pu, \url, etc. '[' is a single literal
+                // argument. Treating [..] as an option would expose a later comment.
+                int options = OptionalArgumentCount(command, arg);
                 while (p < s.Length)
                 {
                     if (Char.IsWhiteSpace(s[p])) { p++; continue; }
@@ -180,7 +238,7 @@ namespace CodexMarkdownReader.Markdown
                         p = SkipComment(s, p, drop);
                         continue;
                     }
-                    if (s[p] == '[') { p = SkipTexGroup(s, p, false, drop); continue; }
+                    if (s[p] == '[' && options > 0) { options--; p = SkipTexGroup(s, p, false, drop); continue; }
                     break;
                 }
                 if (p >= s.Length || s[p] == '$') return p;
@@ -194,6 +252,19 @@ namespace CodexMarkdownReader.Markdown
                 else p++;  // A single TeX token may replace a braced argument.
             }
             return p;
+        }
+
+        private static int OptionalArgumentCount(string name, int arg)
+        {
+            switch (name)
+            {
+                case "SI": case "qty": return 1;
+                case "si": case "unit": case "SIlist": case "qtylist": case "SIrange": case "qtyrange":
+                case "num": case "tablenum": case "numlist": case "ang": return arg == 1 ? 1 : 0;
+                case "newcommand": case "renewcommand": case "providecommand": case "DeclareRobustCommand":
+                    return arg == 2 ? 2 : 0;
+                default: return 0;
+            }
         }
 
         private static int SkipTexGroup(string s, int open, bool literal, Action<int, int> drop)

@@ -24,7 +24,7 @@ namespace CodexMarkdownReader.Markdown
         private static readonly Regex AutolinkUri = new Regex(@"\G<([A-Za-z][A-Za-z0-9+.\-]{1,31}:[^<>\s]*)>", RegexOptions.Compiled);
         private static readonly Regex AutolinkEmail = new Regex(@"\G<([A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*)>", RegexOptions.Compiled);
         private static readonly Regex SafeTag = new Regex(@"\G<(/?)(br|sub|sup|kbd|mark|b|strong|i|em|s|del|strike)(\s*/?)>", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-        private static readonly Regex BareUrl = new Regex(@"\G(?:https?://|www\.)[^\s<>]+", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex BareUrl = new Regex(@"\G(?:https?://|www\.)[\x21-\x3b=\x3f-\x7e]+", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly Regex FootnoteReference = new Regex(@"\G\[\^([^\]\s]{1,200})\]", RegexOptions.Compiled);
         private static readonly Regex LooseTitle = new Regex("^(.+?)\\s+[\"'][^\"']*[\"']\\s*$", RegexOptions.Compiled);
 
@@ -46,7 +46,7 @@ namespace CodexMarkdownReader.Markdown
             return Parse(value, 0, false);
         }
 
-        private List<Inline> Parse(string s, int depth, bool inLink)
+        private List<Inline> Parse(string s, int depth, bool inLink, int sourceOffset = 0)
         {
             List<Inline> nodes = new List<Inline>();
             if (String.IsNullOrEmpty(s)) return nodes;
@@ -66,10 +66,22 @@ namespace CodexMarkdownReader.Markdown
                             if (i + 1 < n && s[i + 1] == '(' && TryReadInlineMath(s, i, out math, out mathLength))
                             {
                                 Flush(nodes, plain);
-                                nodes.Add(MakeMath(math));
+                                nodes.Add(MakeMath(math, sourceOffset + i, mathLength));
                                 i += mathLength; continue;
                             }
                             if (i + 1 < n && s[i + 1] == '\n') { FlushHardBreak(nodes, plain); i += 2; continue; }
+                            // Keep an escaped [@ marker separate when adjacent text runs merge. This
+                            // lets the preview/export preserve literal examples even with a .bib loaded.
+                            if ((i + 2 < n && s[i + 1] == '[' && s[i + 2] == '@') ||
+                                (i + 1 < n && s[i + 1] == '@' && i > 0 && s[i - 1] == '['))
+                            {
+                                Flush(nodes, plain);
+                                var literal = Inline.MakeText(s[i + 1].ToString());
+                                literal.EscapedCitationMark = true;
+                                nodes.Add(literal);
+                                i += 2;
+                                continue;
+                            }
                             if (i + 1 < n && TextUtil.IsAsciiPunctuation(s[i + 1])) { plain.Append(s[i + 1]); i += 2; continue; }
                             plain.Append('\\'); i++; continue;
                         }
@@ -90,7 +102,7 @@ namespace CodexMarkdownReader.Markdown
                             if (TryReadInlineMath(s, i, out math, out mathLength))
                             {
                                 Flush(nodes, plain);
-                                nodes.Add(MakeMath(math));
+                                nodes.Add(MakeMath(math, sourceOffset + i, mathLength));
                                 i += mathLength; continue;
                             }
                             plain.Append(c); i++; continue;
@@ -98,7 +110,7 @@ namespace CodexMarkdownReader.Markdown
                     case '<':
                         {
                             int consumed;
-                            if (TryParseAngle(s, i, depth, inLink, nodes, plain, out consumed)) { i += consumed; continue; }
+                            if (TryParseAngle(s, i, depth, inLink, nodes, plain, sourceOffset, out consumed)) { i += consumed; continue; }
                             plain.Append(c); i++; continue;
                         }
                     case '!':
@@ -106,8 +118,9 @@ namespace CodexMarkdownReader.Markdown
                             if (i + 1 < n && s[i + 1] == '[')
                             {
                                 Inline image; int end;
-                                if (TryParseLink(s, i + 1, true, depth, out image, out end))
+                                if (TryParseLink(s, i + 1, true, depth, sourceOffset, out image, out end))
                                 {
+                                    image.LinkOffset = sourceOffset + i;
                                     Flush(nodes, plain); nodes.Add(image); i = end; continue;
                                 }
                             }
@@ -137,8 +150,10 @@ namespace CodexMarkdownReader.Markdown
                                 }
                             }
                             Inline link; int end;
-                            if (!inLink && TryParseLink(s, i, false, depth, out link, out end))
+                            if (!inLink && (TryParseLink(s, i, false, depth, sourceOffset, out link, out end) ||
+                                WikiLinks.TryRead(s, i, out link, out end)))
                             {
+                                if (link.Kind == InlineKind.Link) link.LinkOffset = sourceOffset + i;
                                 Flush(nodes, plain); nodes.Add(link); i = end; continue;
                             }
                             plain.Append(c); i++; continue;
@@ -152,7 +167,7 @@ namespace CodexMarkdownReader.Markdown
                             // 5~10元: a range in running text, neither a subscript nor strikethrough.
                             if (c == '~' && run == 1 && IsDigitRange(s, i)) { plain.Append(c); i++; continue; }
                             int consumed;
-                            if (c == '~' && run == 1 && TryParseScript(s, i, depth, inLink, nodes, plain, out consumed)) { i += consumed; continue; }
+                            if (c == '~' && run == 1 && TryParseScript(s, i, depth, inLink, nodes, plain, sourceOffset, out consumed)) { i += consumed; continue; }
                             Flush(nodes, plain);
                             nodes.Add(MakeDelimiter(s, i, run, c));
                             i += run; continue;
@@ -160,7 +175,7 @@ namespace CodexMarkdownReader.Markdown
                     case '^':
                         {
                             int consumed;
-                            if (TryParseScript(s, i, depth, inLink, nodes, plain, out consumed)) { i += consumed; continue; }
+                            if (TryParseScript(s, i, depth, inLink, nodes, plain, sourceOffset, out consumed)) { i += consumed; continue; }
                             plain.Append(c); i++; continue;
                         }
                     case '\n':
@@ -326,6 +341,9 @@ namespace CodexMarkdownReader.Markdown
             long rounds = m + 16;
             for (int d = 0; d < m; d++) rounds += items[delimiterNodes[d]].DelimiterCount;
 
+            // Closed ranges never cross. Once a range reaches the depth cap, every
+            // later range containing its opener also contains that saturated subtree.
+            int saturatedOpener = -1;
             int ci = dHead;
             while (ci >= 0 && rounds-- > 0)
             {
@@ -360,13 +378,13 @@ namespace CodexMarkdownReader.Markdown
                 int use = closer.DelimiterChar == '~' ? closer.DelimiterCount : (closer.DelimiterCount >= 2 && opener.DelimiterCount >= 2 ? 2 : 1);
                 InlineKind wrap = closer.DelimiterChar == '~' ? InlineKind.Strikethrough : (use == 2 ? InlineKind.Strong : InlineKind.Emphasis);
                 opener.DelimiterCount -= use;
-                opener.Text = new string(opener.DelimiterChar, opener.DelimiterCount);
                 closer.DelimiterCount -= use;
-                closer.Text = new string(closer.DelimiterChar, closer.DelimiterCount);
 
                 int openNode = delimiterNodes[oi], closeNode = delimiterNodes[ci];
-                int innerHeight = 0;
-                for (int k = next[openNode]; k != closeNode; k = next[k]) innerHeight = Math.Max(innerHeight, HeightOf(items[k]));
+                int innerHeight = oi <= saturatedOpener ? MaxNesting : 0;
+                for (int k = next[openNode]; k != closeNode && innerHeight < MaxNesting; k = next[k])
+                    innerHeight = Math.Max(innerHeight, HeightOf(items[k]));
+                if (innerHeight >= MaxNesting - 1) saturatedOpener = oi;
                 if (innerHeight < MaxNesting)
                 {
                     List<Inline> inner = new List<Inline>();
@@ -400,7 +418,13 @@ namespace CodexMarkdownReader.Markdown
                 }
                 // Otherwise the closer is looked at again: it may close another opener.
             }
-            for (int d = dHead; d >= 0; d = dNext[d]) items[delimiterNodes[d]].IsDelimiter = false;
+            foreach (int index in delimiterNodes)
+            {
+                Inline mark = items[index];
+                if (mark.DelimiterCount != mark.DelimiterOriginal)
+                    mark.Text = new string(mark.DelimiterChar, mark.DelimiterCount);
+                mark.IsDelimiter = false;
+            }
             nodes.Clear();
             for (int k = head; k >= 0; k = next[k]) nodes.Add(items[k]);
         }
@@ -515,7 +539,8 @@ namespace CodexMarkdownReader.Markdown
                 if (node.Kind == InlineKind.Text)
                 {
                     if (String.IsNullOrEmpty(node.Text)) continue;
-                    if (result.Count > 0 && result[result.Count - 1].Kind == InlineKind.Text)
+                    if (!node.EscapedCitationMark && result.Count > 0 && result[result.Count - 1].Kind == InlineKind.Text
+                        && !result[result.Count - 1].EscapedCitationMark)
                     {
                         if (joined == null) joined = new StringBuilder(result[result.Count - 1].Text);
                         joined.Append(node.Text);
@@ -531,7 +556,7 @@ namespace CodexMarkdownReader.Markdown
 
         // ------------------------------------------------------------------ angle brackets
 
-        private bool TryParseAngle(string s, int i, int depth, bool inLink, List<Inline> nodes, StringBuilder plain, out int consumed)
+        private bool TryParseAngle(string s, int i, int depth, bool inLink, List<Inline> nodes, StringBuilder plain, int sourceOffset, out int consumed)
         {
             consumed = 0;
             if (String.CompareOrdinal(s, i, "<!--", 0, 4) == 0)
@@ -544,6 +569,7 @@ namespace CodexMarkdownReader.Markdown
             Match uri = AutolinkUri.Match(s, i);
             if (uri.Success)
             {
+                if (inLink) { plain.Append(uri.Groups[1].Value); consumed = uri.Length; return true; }
                 Flush(nodes, plain);
                 Inline link = new Inline(InlineKind.Link);
                 link.Href = uri.Groups[1].Value;
@@ -556,6 +582,7 @@ namespace CodexMarkdownReader.Markdown
             Match email = AutolinkEmail.Match(s, i);
             if (email.Success)
             {
+                if (inLink) { plain.Append(email.Groups[1].Value); consumed = email.Length; return true; }
                 Flush(nodes, plain);
                 Inline link = new Inline(InlineKind.Link);
                 link.Href = "mailto:" + email.Groups[1].Value;
@@ -597,7 +624,7 @@ namespace CodexMarkdownReader.Markdown
             }
             Flush(nodes, plain);
             Inline wrapper = new Inline(kind);
-            wrapper.Children = Parse(inner, depth + 1, inLink);
+            wrapper.Children = Parse(inner, depth + 1, inLink, sourceOffset + innerStart);
             nodes.Add(wrapper);
             consumed = closeIndex + closeLength - i;
             return true;
@@ -613,7 +640,7 @@ namespace CodexMarkdownReader.Markdown
         /// punctuation between the marks is running text, not a subscript (a ~ between two digits never gets here:
         /// see <see cref="IsDigitRange"/>).
         /// </summary>
-        private bool TryParseScript(string s, int i, int depth, bool inLink, List<Inline> nodes, StringBuilder plain, out int consumed)
+        private bool TryParseScript(string s, int i, int depth, bool inLink, List<Inline> nodes, StringBuilder plain, int sourceOffset, out int consumed)
         {
             consumed = 0;
             char mark = s[i];
@@ -635,7 +662,7 @@ namespace CodexMarkdownReader.Markdown
             if (close + 1 < s.Length && s[close + 1] == mark) return false;
             Flush(nodes, plain);
             Inline wrapper = new Inline(mark == '~' ? InlineKind.Subscript : InlineKind.Superscript);
-            wrapper.Children = Parse(s.Substring(i + 1, close - i - 1), depth + 1, inLink);
+            wrapper.Children = Parse(s.Substring(i + 1, close - i - 1), depth + 1, inLink, sourceOffset + i + 1);
             nodes.Add(wrapper);
             consumed = close + 1 - i;
             return true;
@@ -694,11 +721,14 @@ namespace CodexMarkdownReader.Markdown
             }
             Match match = BareUrl.Match(s, i);
             if (!match.Success) return false;
-            string url = match.Value;
-            // Chinese text often follows a URL without a space; stop at the first non-ASCII character.
-            for (int k = 0; k < url.Length; k++) if (url[k] > 0x7E) { url = url.Substring(0, k); break; }
-            while (url.Length > 0 && "?!.,:;*_~'\"".IndexOf(url[url.Length - 1]) >= 0) url = url.Substring(0, url.Length - 1);
-            while (url.EndsWith(")", StringComparison.Ordinal) && Count(url, '(') < Count(url, ')')) url = url.Substring(0, url.Length - 1);
+            int end = i + match.Length, balance = 0;
+            while (end > i && "?!.,:;*_~'\"".IndexOf(s[end-1]) >= 0) end--;
+            if (end > i && s[end-1] == ')')
+            {
+                for (int k = i; k < end; k++) balance += s[k] == ')' ? 1 : s[k] == '(' ? -1 : 0;
+                while (balance > 0 && end > i && s[end-1] == ')') { end--; balance--; }
+            }
+            string url = s.Substring(i, end - i);
             bool www = url.StartsWith("www.", StringComparison.OrdinalIgnoreCase);
             int minimum = www ? 7 : (url.StartsWith("https", StringComparison.OrdinalIgnoreCase) ? 9 : 8);
             if (url.Length < minimum || (www && url.IndexOf('.', 4) < 0)) return false;
@@ -712,16 +742,9 @@ namespace CodexMarkdownReader.Markdown
             return true;
         }
 
-        private static int Count(string value, char c)
-        {
-            int count = 0;
-            foreach (char item in value) if (item == c) count++;
-            return count;
-        }
-
         // ------------------------------------------------------------------ links
 
-        private bool TryParseLink(string s, int start, bool image, int depth, out Inline node, out int end)
+        private bool TryParseLink(string s, int start, bool image, int depth, int sourceOffset, out Inline node, out int end)
         {
             node = null; end = start;
             int n = s.Length;
@@ -767,12 +790,12 @@ namespace CodexMarkdownReader.Markdown
             if (image)
             {
                 node = new Inline(InlineKind.Image);
-                node.Text = Inline.PlainText(Parse(label, depth + 1, true));
+                node.Text = Inline.PlainText(Parse(label, depth + 1, true, sourceOffset + start + 1));
             }
             else
             {
                 node = new Inline(InlineKind.Link);
-                node.Children = Parse(label, depth + 1, true);
+                node.Children = Parse(label, depth + 1, true, sourceOffset + start + 1);
             }
             node.Href = destination ?? "";
             node.Title = title;
@@ -901,11 +924,13 @@ namespace CodexMarkdownReader.Markdown
 
         // ------------------------------------------------------------------ math
 
-        private Inline MakeMath(string math)
+        private Inline MakeMath(string math, int offset, int length)
         {
             Inline node = new Inline(InlineKind.Math);
+            node.MathSourceOffset = offset;
+            node.MathSourceLength = length;
             node.Text = math;
-            if (math.IndexOf('%') >= 0)
+            if (math.IndexOf('%') >= 0 || math.IndexOf('\\') >= 0)
                 node.MathLabel = TexSource.ForSharing(math, document.MayDefineMathMacros) ?? "公式";
             return node;
         }
@@ -938,10 +963,11 @@ namespace CodexMarkdownReader.Markdown
             int close = dollar ? FindDollarClose(value, from) : FindParenMathClose(value, from);
             if (close < 0) return -1;
             int percent = NextIndexOf(value, '%', from);
-            if (percent < 0 || percent > close) return close;
+            int command = NextIndexOf(value, '\\', from);
+            if ((percent < 0 || percent > close) && (command < 0 || command > close)) return close;
 
-            // Only formulas with a percent before the first possible closer need the
-            // TeX-aware scan. Share the bounded work budget used by link destinations.
+            // A literal command such as \ce can also contain nested $...$ math.
+            // Charge the same bounded scan budget as comments and link destinations.
             int p = from;
             while (p < value.Length && scanBudget > 0)
             {

@@ -51,13 +51,18 @@ if (Test-Path -LiteralPath $exe) {
 }
 
 $arguments = @(
-    "/nologo", "/target:winexe", "/optimize+", "/platform:anycpu", "/codepage:65001", "/warn:3",
+    "/nologo", "/target:winexe", "/optimize+", "/platform:anycpu", "/codepage:65001", "/warn:4",
     "/out:$exe",
     "/resource:$root\src\Tests\Fixtures\ReaderRendering.md,ReaderRendering.md",
+    "/resource:$root\README.md,README.zh.md",
+    "/resource:$root\release-tools\package\images\icon.png,ModuBrand.png",
+    "/reference:$framework\System.Runtime.Serialization.dll",
+    "/resource:$root\README.en.md,README.en.md",
     "/reference:$wpf\PresentationCore.dll", "/reference:$wpf\PresentationFramework.dll", "/reference:$wpf\WindowsBase.dll",
     "/reference:$wpf\System.Printing.dll", "/reference:$wpf\ReachFramework.dll",
     "/reference:$framework\System.Xaml.dll", "/reference:$framework\System.Core.dll", "/reference:$framework\System.dll",
-    "/reference:$framework\System.Xml.dll"
+    "/reference:$framework\System.Xml.dll", "/reference:$framework\System.Windows.Forms.dll",
+    "/reference:$framework\System.IO.Compression.dll", "/reference:$framework\System.IO.Compression.FileSystem.dll"
 )
 $icon = Join-Path $assets "ModuMarkdown.ico"
 $manifest = Join-Path $assets "app.manifest"

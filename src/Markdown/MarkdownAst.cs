@@ -47,6 +47,7 @@ namespace CodexMarkdownReader.Markdown
         // List item
         public bool IsTask;
         public bool TaskChecked;
+        public int TaskColumn = -1;    // UTF-16 source offset of the space or x within [ ]
 
         // Quote alert: NOTE, TIP, IMPORTANT, WARNING, CAUTION or null
         public string AlertKind;
@@ -92,7 +93,12 @@ namespace CodexMarkdownReader.Markdown
         public InlineKind Kind;
         public string Text;             // text, code, math source, image alt
         internal string MathLabel;
+        internal int MathSourceOffset = -1; // Opening delimiter in the containing block's RawText.
+        internal int MathSourceLength; // Includes delimiters and whitespace removed from \(...\).
+        internal bool EscapedCitationMark;
         public string Href;             // link / image destination (raw, unresolved)
+        public string WikiTarget;       // [[path#heading|alias]], excluding the alias and brackets
+        internal int LinkOffset = -1;   // link start in the block's inline source
         public string Title;
         public int FootnoteNumber;      // footnote reference display number
         public int FootnoteOccurrence;
@@ -211,6 +217,7 @@ namespace CodexMarkdownReader.Markdown
     public sealed class MarkdownDocument
     {
         internal bool MayDefineMathMacros;
+        internal int FrontMatterLines;
         public List<Block> Blocks = new List<Block>();
         public Dictionary<string, LinkReference> References = new Dictionary<string, LinkReference>(StringComparer.Ordinal);
         public Dictionary<string, FootnoteDefinition> Footnotes = new Dictionary<string, FootnoteDefinition>(StringComparer.Ordinal);

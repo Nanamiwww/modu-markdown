@@ -44,12 +44,43 @@ namespace CodexMarkdownReader.UI
         private volatile bool windowClosed;
         private readonly PreviewQueue previewQueue = new PreviewQueue();
         private bool previewStale;
+        private string previewFailure;
+        // Probe only a bounded single-line edit early. Preserve the measured
+        // wait for structural changes, especially on large documents.
+        private const int PatchDelayMs = 85;
+        private double fullRenderDelayMs = 140;
+        private bool earlyPreviewProbe;
+
+        private void ClearPreview(string message = null)
+        {
+            CancelLongFlow();
+            activePreviewOptions = null;
+            lastMarkdown = null;
+            lastMarkdownText = null;
+            lastRender = null;
+            previewStale = true;
+            previewFailure = message;
+            outlineSignature = null;
+            outlineList.Items.Clear();
+            outlineEmpty.Visibility = Visibility.Visible;
+            RebuildParagraphMap();
+            PreviewChangedForFind();
+            ClearFindResults();
+            preview.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            preview.Document = message == null ? new FlowDocument() :
+                new FlowDocument(new Paragraph(new Run(message))) { PagePadding = new Thickness(24) };
+        }
 
         private void ScheduleRender()
         {
+            CancelLongFlow();
             previewQueue.Cancel();
             previewStale = true;
             renderTimer.Stop();
+            // Even the first keystroke after opening a long file gets a cheap patch attempt.
+            // For structural changes, keep the longer delay measured during the last layout.
+            earlyPreviewProbe = fullRenderDelayMs > PatchDelayMs && CanPatchPreview;
+            renderTimer.Interval = TimeSpan.FromMilliseconds(earlyPreviewProbe ? PatchDelayMs : fullRenderDelayMs);
             renderTimer.Start();
         }
 
@@ -57,6 +88,15 @@ namespace CodexMarkdownReader.UI
         private void QueueRender()
         {
             if (windowClosed) return;
+            if (earlyPreviewProbe)
+            {
+                earlyPreviewProbe = false;
+                if (TryPatchParagraph()) return;
+                renderTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(1, fullRenderDelayMs - PatchDelayMs));
+                renderTimer.Start();
+                return;
+            }
+            if (fullRenderDelayMs <= PatchDelayMs && TryPatchParagraph()) return;
             string root = currentPath == null ? null : Path.GetDirectoryName(currentPath);
             previewQueue.Enqueue(source.Text ?? "", root, viewMode == ViewMode.Source ? null : ReaderApp.Images, Dispatcher,
                 delegate(MarkdownDocument document) { if (!windowClosed) RenderNow(true, document); });
@@ -65,16 +105,21 @@ namespace CodexMarkdownReader.UI
         private void RenderNow(bool preserveScroll, MarkdownDocument prepared = null)
         {
             renderTimer.Stop();
+            CancelLongFlow();
             previewQueue.Cancel();
+            earlyPreviewProbe = false;
             string text = source.Text ?? "";
+            string priorFailure = previewFailure;
             Stopwatch watch = Stopwatch.StartNew();
             try
             {
+                previewFailure = null;
                 EnsureScrollViewers();
                 double offset = preserveScroll && previewScroll != null ? previewScroll.VerticalOffset : 0;
                 MarkdownDocument markdown = prepared ?? MarkdownParser.Parse(text);
                 if (viewMode == ViewMode.Source)
                 {
+                    if (activePreviewOptions != null || preview.Document.Blocks.Count != 0) ClearPreview();
                     previewStale = true;
                     lastMarkdown = markdown;
                     lastMarkdownText = text;
@@ -82,7 +127,10 @@ namespace CodexMarkdownReader.UI
                     foreach (HeadingInfo h in markdown.Headings)
                         lastRender.Headings.Add(new KeyValuePair<HeadingInfo, TextElement>(h, null));
                     UpdateOutline();
-                    renderTimer.Interval = TimeSpan.FromMilliseconds(150);
+                    ReviewRendered();
+                    if (priorFailure != null && normalStatus == priorFailure) RefreshDirtyStatus();
+                    fullRenderDelayMs = 150;
+                    renderTimer.Interval = TimeSpan.FromMilliseconds(fullRenderDelayMs);
                     return;
                 }
                 PreviewRenderOptions options = new PreviewRenderOptions();
@@ -90,54 +138,94 @@ namespace CodexMarkdownReader.UI
                 options.BaseDirectory = String.IsNullOrEmpty(currentPath) ? null : Path.GetDirectoryName(currentPath);
                 options.Images = ReaderApp.Images;
                 options.LinkHandler = HandleLink;
+                options.WikiLink = ConfigureWikiLink;
+                options.Bibliography = CurrentBibliography;
+                options.ViewPicture = ViewPicture;
+                ApplyReadingStyle(options);
                 options.Notify = delegate(string message) { SetStatus(message, true); };
                 int generation = documentGeneration;
-                options.ToggleTask = delegate(int line, bool completed)
+                options.InspectBlock=delegate(CodexMarkdownReader.Markdown.Block block)
                 {
-                    if (generation != documentGeneration || source.Text != text) { SetStatus("源码已变化，请等预览刷新后重试", true); return; }
+                    if (windowClosed || generation!=documentGeneration || source.Text!=lastMarkdownText || activePreviewOptions!=options)
+                    { SetStatus("源码已变化，请等预览刷新后重试",true); return; }
+                    InspectResearchBlock(block);
+                };
+                options.ToggleTaskAt = delegate(int line, int column, bool completed)
+                {
+                    if (windowClosed || generation != documentGeneration || source.Text != lastMarkdownText || activePreviewOptions != options) { SetStatus("源码已变化，请等预览刷新后重试", true); return; }
+                    string taskText = source.Text;
                     int start = LogicalLineStart(line);
-                    if (start < 0) return;
-                    int stop = text.IndexOf('\n', start);
-                    string value = text.Substring(start, (stop < 0 ? text.Length : stop) - start);
-                    var match = System.Text.RegularExpressions.Regex.Match(value, @"^[ \t>]*(?:[-*+]|\d+[.)])\s+\[([ xX])\]");
-                    if (!match.Success) return;
-                    ChangeRange(start + match.Groups[1].Index, 1, completed ? "x" : " ", false);
+                    if (line < 0 || start < 0 || column < 1 || column >= LogicalLineEnd(line) - start - 1) return;
+                    int index = start + column;
+                    if (taskText[index - 1] != '[' || taskText[index + 1] != ']' ||
+                        (completed ? taskText[index] != ' ' : taskText[index] != 'x' && taskText[index] != 'X')) return;
+                    ChangeRange(index, 1, completed ? "x" : " ", false);
                     RenderNow(true);
                 };
-                RenderResult result = new FlowDocumentRenderer(options).Render(markdown);
-                result.Document.AllowDrop = true;
-                lastRender = result;
-                lastMarkdown = markdown;
-                lastMarkdownText = text;
-
-                MarkProgrammaticPreviewScroll();
-                preview.HorizontalScrollBarVisibility = result.Document.MinPageWidth > 0 ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
-                preview.Document = result.Document;
-                previewStale = false;
-                UpdatePreviewPadding();
-                if (previewPanel.Visibility == Visibility.Visible)
+                if (!preserveScroll && prepared == null && currentPath != null && text.Length >= 64000 && markdown.Blocks.Count >= 320)
                 {
-                    preview.UpdateLayout();
-                    EnsureScrollViewers();
-                    if (previewScroll != null) previewScroll.ScrollToVerticalOffset(Math.Min(offset, Math.Max(0, previewScroll.ExtentHeight)));
+                    StartLongFlow(markdown, text, options, priorFailure);
+                    return;
                 }
-                UpdateOutline();
-                PreviewChangedForFind();
+                RenderResult result = new FlowDocumentRenderer(options).Render(markdown);
+                CommitFlow(result, text, options, offset, priorFailure);
             }
             catch (Exception ex)
             {
-                SetStatus("预览失败：" + ex.Message, false);
+                // A failed render must never leave another document's links, headings or search hits live.
+                ClearPreview("预览失败，源码已保留。可继续编辑，或修正后重试。\n" + ex.Message);
+                if (immersive) ToggleImmersion();
+                if (viewMode == ViewMode.Preview)
+                {
+                    viewMode = ViewMode.Split;
+                    ApplyViewMode(false);
+                }
+                ReviewRendered();
+                SetStatus(previewFailure, false);
             }
+            SetRenderDelay(watch);
+        }
+
+        private void CommitFlow(RenderResult result, string text, PreviewRenderOptions options, double offset, string priorFailure)
+        {
+            MarkdownDocument markdown = result.Markdown;
+            activePreviewOptions = options;
+            result.Document.AllowDrop = true;
+            lastRender = result;
+            lastMarkdown = markdown;
+            lastMarkdownText = text;
+
+            MarkProgrammaticPreviewScroll();
+            preview.HorizontalScrollBarVisibility = result.Document.MinPageWidth > 0 ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+            preview.Document = result.Document;
+            previewStale = false;
+            hiddenStyleDirty = false;
+            UpdatePreviewPadding();
+            if (previewPanel.Visibility == Visibility.Visible)
+            {
+                preview.UpdateLayout();
+                EnsureScrollViewers();
+                if (previewScroll != null) previewScroll.ScrollToVerticalOffset(Math.Min(offset, Math.Max(0, previewScroll.ExtentHeight)));
+            }
+            UpdateOutline();
+            PreviewChangedForFind();
+            ReviewRendered();
+            if (priorFailure != null && normalStatus == priorFailure) RefreshDirtyStatus();
+        }
+
+        private void SetRenderDelay(Stopwatch watch)
+        {
             watch.Stop();
             // Longer documents re-render less eagerly so typing stays smooth.
-            double delay = Math.Max(120, Math.Min(900, watch.ElapsedMilliseconds * 1.5 + 60));
-            renderTimer.Interval = TimeSpan.FromMilliseconds(delay);
+            fullRenderDelayMs = Math.Max(120, Math.Min(900, watch.ElapsedMilliseconds * 1.5 + 60));
+            renderTimer.Interval = TimeSpan.FromMilliseconds(fullRenderDelayMs);
         }
 
         // ------------------------------------------------------------------ outline
 
         private void UpdateOutline()
         {
+            if (sourceSyntax != null) sourceSyntax.InvalidateVisual();
             if (lastRender == null) return;
             StringBuilder signature = new StringBuilder();
             foreach (KeyValuePair<HeadingInfo, TextElement> pair in lastRender.Headings)
@@ -244,9 +332,10 @@ namespace CodexMarkdownReader.UI
             PreviewScrolling.ScrollToTop(previewScroll, element, margin);
             // Check again once layout has settled (long documents finish formatting in the background).
             int generation = documentGeneration;
+            var rendered = lastRender;
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate
             {
-                if (generation != documentGeneration || previewScroll == null) return;
+                if (windowClosed || generation != documentGeneration || previewScroll == null || lastRender != rendered) return;
                 MarkProgrammaticPreviewScroll();
                 PreviewScrolling.ScrollToTop(previewScroll, element, margin);
             }));
@@ -320,9 +409,11 @@ namespace CodexMarkdownReader.UI
 
         private TextElement FindAnchor(string fragment)
         {
+            if (lastRender == null || String.IsNullOrEmpty(fragment)) return null;
             Dictionary<string, TextElement> anchors = lastRender.Anchors;
             TextElement element;
             if (anchors.TryGetValue(fragment, out element)) return element;
+            if (anchors.TryGetValue(TextUtil.Slugify(fragment), out element)) return element;
             string decoded = fragment;
             try { decoded = Uri.UnescapeDataString(fragment); } catch { }
             if (anchors.TryGetValue(decoded, out element)) return element;
@@ -338,20 +429,25 @@ namespace CodexMarkdownReader.UI
         private void ScrollToAnchorWhenReady(string fragment)
         {
             int generation = documentGeneration;
-            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate { if (generation == documentGeneration) ScrollToAnchor(fragment); }));
+            int request = CancelPendingLocation();
+            WhenFlowReady(delegate
+            {
+                if (!windowClosed && generation == documentGeneration && request == locationRequest) ScrollToAnchor(fragment);
+            });
         }
 
         private void RestorePreviewOffsetWhenReady(double offset)
         {
             int generation = documentGeneration;
-            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate
+            int request = CancelPendingLocation();
+            WhenFlowReady(delegate
             {
-                if (generation != documentGeneration) return;
+                if (windowClosed || generation != documentGeneration || request != locationRequest) return;
                 EnsureScrollViewers();
                 if (previewScroll == null) return;
                 MarkProgrammaticPreviewScroll();
                 previewScroll.ScrollToVerticalOffset(offset);
-            }));
+            });
         }
 
         private void HandleLink(LinkTarget target, bool newWindow)
@@ -364,19 +460,22 @@ namespace CodexMarkdownReader.UI
                     ScrollToAnchor(target.Fragment);
                     return;
                 case LinkKind.MarkdownFile:
-                    if (newWindow) { ReaderApp.OpenInNewWindow(target.Path, null, target.Fragment); return; }
+                    if (newWindow)
+                    {
+                        if (CanFollowDocumentLink(target.Path)) ReaderApp.OpenInNewWindow(target.Path, null, target.Fragment);
+                        return;
+                    }
                     if (String.Equals(target.Path, currentPath, StringComparison.OrdinalIgnoreCase))
                     {
                         if (!String.IsNullOrEmpty(target.Fragment)) { PushHistory(); ScrollToAnchor(target.Fragment); }
                         return;
                     }
-                    if (!ConfirmDiscardOrSave()) return;
                     NavigateToFile(target.Path, target.Fragment, true);
                     return;
                 case LinkKind.LocalFile:
                     if (target.Safety == FileSafety.Confirm)
                     {
-                        int choice = ThemedDialog.Show(this, "打开这个文件？", "这类文件可能包含宏或会运行程序。请只在确认来源可信时打开。", target.Path,
+                        int choice = ThemedDialog.Show(Host, "打开这个文件？", "这类文件可能包含宏或会运行程序。请只在确认来源可信时打开。", target.Path,
                             DialogIcon.Warning, new string[] { "打开", "取消" }, 1, 1);
                         if (choice != 0) return;
                     }
@@ -395,7 +494,7 @@ namespace CodexMarkdownReader.UI
             string shellTarget;
             if (!LinkPolicy.TryGetShellTarget(target, out shellTarget))
             {
-                ThemedDialog.Inform(this, "无法打开链接", "链接指向的本地文件或文件夹不存在、已被更改，或者该类型出于安全考虑不支持打开。", DialogIcon.Warning);
+                ThemedDialog.Inform(Host, "无法打开链接", "链接指向的本地文件或文件夹不存在、已被更改，或者该类型出于安全考虑不支持打开。", DialogIcon.Warning);
                 return;
             }
             try
@@ -405,7 +504,7 @@ namespace CodexMarkdownReader.UI
             }
             catch (Exception ex)
             {
-                ThemedDialog.Show(this, "无法打开链接", ex.Message, shellTarget, DialogIcon.Warning, new string[] { "确定" }, 0, 0);
+                ThemedDialog.Show(Host, "无法打开链接", ex.Message, shellTarget, DialogIcon.Warning, new string[] { "确定" }, 0, 0);
             }
         }
 
@@ -421,6 +520,8 @@ namespace CodexMarkdownReader.UI
         {
             NavEntry entry = new NavEntry();
             entry.Path = currentPath;
+            if (currentPath == null) entry.UntitledGeneration = documentGeneration;
+            entry.Position = CaptureReadingPosition();
             entry.Offset = previewScroll != null ? previewScroll.VerticalOffset : 0;
             entry.SourceOffset = source.VerticalOffset;
             return entry;
@@ -428,11 +529,28 @@ namespace CodexMarkdownReader.UI
 
         private bool NavigateToFile(string path, string fragment, bool pushHistory)
         {
+            bool separate = pinned || FindOpenTab(path) != null;
+            if (!separate && !ConfirmDiscardOrSave()) return false;
+            if (!CanFollowDocumentLink(path)) return false;
             NavEntry previous = CurrentEntry();
-            bool opened = LoadFile(path, 0, fragment, null);
-            if (opened && pushHistory) history.Visit(previous);
-            UpdateNavigationButtons();
+            bool opened = separate ? OpenDocumentTab(path, fragment)
+                : LoadDocument(path, 0, fragment, null, true, true, true);
+            MainWindow page = separate ? Host.activeTab : this;
+            if (opened && pushHistory && previous.Path != null) page.history.Visit(previous);
+            page.UpdateNavigationButtons();
             return opened;
+        }
+
+        private bool CanFollowDocumentLink(string path)
+        {
+            if (SafeExists(path)) return true;
+            if (discardedOnClose)
+            {
+                discardedOnClose = false;
+                SaveDraftIfDirty();
+            }
+            SetStatus("链接目标已变更或不适合自动打开，可手动选择文件。", true);
+            return false;
         }
 
         private void NavigateBack() { NavigateHistory(true); }
@@ -442,30 +560,48 @@ namespace CodexMarkdownReader.UI
         {
             NavEntry entry = history.Peek(backwards);
             if (entry == null) return;
-            bool samePath = String.Equals(entry.Path, currentPath, StringComparison.OrdinalIgnoreCase);
-            if (samePath)
+            bool samePath = entry.Path == null ? currentPath == null && entry.UntitledGeneration == documentGeneration
+                : String.Equals(entry.Path, currentPath, StringComparison.OrdinalIgnoreCase);
+            MainWindow page = samePath ? this : FindOpenTab(entry.Path);
+            if (page != null || (pinned && SafeExists(entry.Path)))
             {
-                history.Complete(backwards, CurrentEntry());
-                if (viewMode == ViewMode.Source) source.ScrollToVerticalOffset(entry.SourceOffset);
-                else RestorePreviewOffsetWhenReady(entry.Offset);
+                NavEntry previous = CurrentEntry();
+                if (page == null)
+                {
+                    if (!OpenTab(entry.Path, null, -1, false, false)) return;
+                    page = Host.activeTab;
+                }
+                else Host.ActivateTab(page);
+                history.CompleteTo(backwards, previous, page.history);
+                page.RestoreNavigationEntry(entry);
+                page.UpdateNavigationButtons();
                 UpdateNavigationButtons();
                 return;
             }
-            if (String.IsNullOrEmpty(entry.Path) || !File.Exists(entry.Path))
+            if (!SafeExists(entry.Path))
             {
                 history.Complete(backwards, null);
                 UpdateNavigationButtons();
-                SetStatus("上一个位置的文件已不存在", true);
+                SetStatus("上一个位置的文件已不可用", true);
                 return;
             }
             if (!ConfirmDiscardOrSave()) return;
+            if (!CanFollowDocumentLink(entry.Path)) return;
             NavEntry current = CurrentEntry();
-            if (LoadFile(entry.Path, 0, null, entry.Offset))
+            if (LoadDocument(entry.Path, 0, null, null, true, false, true))
             {
                 history.Complete(backwards, current);
-                if (viewMode == ViewMode.Source) source.ScrollToVerticalOffset(entry.SourceOffset);
+                RestoreNavigationEntry(entry);
             }
             UpdateNavigationButtons();
+        }
+
+        private void RestoreNavigationEntry(NavEntry entry)
+        {
+            CancelPendingLocation();
+            if (entry.Position != null) RestoreReadingPositionWhenReady(entry.Position, true);
+            else if (viewMode == ViewMode.Source) source.ScrollToVerticalOffset(entry.SourceOffset);
+            else RestorePreviewOffsetWhenReady(entry.Offset);
         }
 
         private void UpdateNavigationButtons()

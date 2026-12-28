@@ -193,7 +193,7 @@ namespace CodexMarkdownReader.Core
                     else if (key == "saved")
                     {
                         long ticks;
-                        if (Int64.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out ticks) && ticks > 0) info.SavedUtc = new DateTime(ticks, DateTimeKind.Utc);
+                        if (Int64.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out ticks) && ticks > 0 && ticks <= DateTime.MaxValue.Ticks) info.SavedUtc = new DateTime(ticks, DateTimeKind.Utc);
                     }
                     else if (key == "format")
                     {

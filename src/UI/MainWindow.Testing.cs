@@ -19,7 +19,20 @@ namespace CodexMarkdownReader.UI
             findBox.Text = query;
             replacement.Text = value;
             RecomputeFind(true);
+            AwaitSearchForTest();
             ReplaceSource(true);
+            AwaitSearchForTest();
+        }
+
+        private void AwaitSearchForTest()
+        {
+            var timeout = System.Diagnostics.Stopwatch.StartNew();
+            while (searching && timeout.ElapsedMilliseconds < 4000)
+            {
+                Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new System.Action(delegate { }));
+                System.Threading.Thread.Sleep(2);
+            }
+            if (searching) throw new System.TimeoutException("查找结果未返回");
         }
         internal TextBox SourceBoxForTest { get { return source; } }
         internal Grid SourcePanelForTest { get { return sourcePanel; } }
@@ -32,7 +45,7 @@ namespace CodexMarkdownReader.UI
         internal bool LoadFileForTest(string path) { return LoadFile(path, 0, null, null); }
         internal bool SaveForTest() { return SaveDocument(false); }
         internal void NewDocumentForTest() { NewDocument(); }
-        internal void OpenAfterConfirmForTest(string path) { if (ConfirmDiscardOrSave()) NavigateToFile(path, null, true); }
+        internal void OpenAfterConfirmForTest(string path) { NavigateToFile(path, null, true); }
         internal void SaveDraftForTest() { SaveDraftIfDirty(); }
         internal void RestoreDraftForTest(DraftInfo draft) { RestoreDraft(draft); }
         internal void CheckDiskStateForTest() { CheckDiskState(); }

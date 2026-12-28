@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+
+PackageIdentifier: Nanamiwww.ModuMarkdown
+PackageVersion: @version@
+PackageLocale: zh-CN
+Publisher: Nanamiwww
+PublisherUrl: https://github.com/Nanamiwww
+PublisherSupportUrl: https://github.com/Nanamiwww/modu-markdown/issues
+PackageName: 墨读 Markdown
+PackageUrl: https://github.com/Nanamiwww/modu-markdown
+License: MIT
+LicenseUrl: https://github.com/Nanamiwww/modu-markdown/blob/v@version@/LICENSE
+ShortDescription: 离线读写 Markdown，支持并排阅读、批注和公式导出。
+Moniker: modu-markdown
+Tags:
+- editor
+- markdown
+- reader
+ReleaseNotesUrl: https://github.com/Nanamiwww/modu-markdown/releases/tag/v@version@
+InstallationNotes: 需 Windows 10 或 11 及 .NET Framework 4.8。运行 ModuMarkdown 打开。请用 WinGet 更新，文稿请放在安装目录外。
+ManifestType: defaultLocale
+ManifestVersion: 1.28.0

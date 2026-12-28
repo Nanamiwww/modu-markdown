@@ -20,12 +20,16 @@ namespace CodexMarkdownReader.Markdown
         {
             private readonly string raw;
             private readonly int column;
+            private readonly int sourceEnd;
             public readonly string Text;
+            // A task marker begins after all structural indentation, including partial tabs.
+            public int SourceStart { get { return sourceEnd - raw.Length; } }
 
-            public SourceLine(string raw, int column)
+            public SourceLine(string raw, int column, int sourceEnd)
             {
                 this.raw = raw;
                 this.column = column;
+                this.sourceEnd = sourceEnd;
                 Text = TextUtil.ExpandLeadingTabs(raw, column);
             }
 
@@ -41,7 +45,7 @@ namespace CodexMarkdownReader.Markdown
 
             public SourceLine AfterColumns(int count)
             {
-                return count == 0 ? this : new SourceLine(Suffix(count), column + count);
+                return count == 0 ? this : new SourceLine(Suffix(count), column + count, sourceEnd);
             }
 
             public string CodeWithoutIndent(int indent)
@@ -62,8 +66,17 @@ namespace CodexMarkdownReader.Markdown
         }
 
         private static readonly Regex FenceOpen = new Regex(@"^(`{3,}|~{3,})(.*)$", RegexOptions.Compiled);
-        private static readonly Regex AtxHeading = new Regex(@"^(#{1,6})(?:[ \t]+(.*?))?[ \t]*$", RegexOptions.Compiled);
-        private static readonly Regex AtxClosing = new Regex(@"(?:^|[ \t]+)#+[ \t]*$", RegexOptions.Compiled);
+        private static readonly Regex AtxHeading = new Regex(@"^(#{1,6})(?:[ \t]+(.*))?$", RegexOptions.Compiled);
+
+        private static string TrimHeading(string text)
+        {
+            int end = text.Length;
+            while (end > 0 && (text[end - 1] == ' ' || text[end - 1] == '\t')) end--;
+            int start = end;
+            while (start > 0 && text[start - 1] == '#') start--;
+            if (start < end && (start == 0 || text[start-1] == ' ' || text[start-1] == '\t')) end = start;
+            return text.Substring(0, end).Trim();
+        }
         private static readonly Regex ThematicBreak = new Regex(@"^((\*[ \t]*){3,}|(-[ \t]*){3,}|(_[ \t]*){3,})$", RegexOptions.Compiled);
         private static readonly Regex SetextUnderline = new Regex(@"^ {0,3}(=+|-+)[ \t]*$", RegexOptions.Compiled);
         private static readonly Regex DelimiterCell = new Regex(@"^:?-+:?$", RegexOptions.Compiled);
@@ -73,6 +86,8 @@ namespace CodexMarkdownReader.Markdown
         private static readonly Regex TaskMarker = new Regex(@"^\[([ xX])\](?:[ \t]+|$)", RegexOptions.Compiled);
 
         private readonly MarkdownDocument document;
+        private HashSet<string> mergeFootnotes;
+        private long mathScanWork, mathProbeWork;
         private readonly Dictionary<string, int> nextHeadingSuffix = new Dictionary<string, int>(StringComparer.Ordinal);
 
         private MarkdownParser(MarkdownDocument document)
@@ -82,6 +97,18 @@ namespace CodexMarkdownReader.Markdown
 
         public static MarkdownDocument Parse(string markdown)
         {
+            return ParseDocument(markdown, false);
+        }
+
+        // A merge emits Markdown source, including definitions and cells that are
+        // absent from a rendered preview. Its link checks must inspect those too.
+        internal static MarkdownDocument ParseForMerge(string markdown)
+        {
+            return ParseDocument(markdown, true);
+        }
+
+        private static MarkdownDocument ParseDocument(string markdown, bool merge)
+        {
             MarkdownDocument document = new MarkdownDocument();
             string normalized = (markdown ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
             document.MayDefineMathMacros = TexSource.MayDefineMacros(normalized);
@@ -89,12 +116,16 @@ namespace CodexMarkdownReader.Markdown
             string[] raw = normalized.Split('\n');
             List<SourceLine> lines = new List<SourceLine>(raw.Length);
             List<int> numbers = new List<int>(raw.Length);
-            for (int i = FrontMatterEnd(raw); i < raw.Length; i++)
+            document.FrontMatterLines = FrontMatterEnd(raw);
+            for (int i = document.FrontMatterLines; i < raw.Length; i++)
             {
-                lines.Add(new SourceLine(raw[i], 0));
+                int bom = i == 0 && !String.IsNullOrEmpty(markdown) && markdown[0] == '\uFEFF' ? 1 : 0;
+                lines.Add(new SourceLine(raw[i], 0, raw[i].Length + bom));
                 numbers.Add(i);
             }
             MarkdownParser parser = new MarkdownParser(document);
+            if (merge) parser.mergeFootnotes = new HashSet<string>(StringComparer.Ordinal);
+            parser.mathScanWork = parser.mathProbeWork = 16L * normalized.Length + 65536;
             document.Blocks = parser.ParseBlocks(lines, numbers, 0);
             parser.ParseInlines();
             return document;
@@ -157,7 +188,18 @@ namespace CodexMarkdownReader.Markdown
                     Block block = new Block(BlockKind.Heading, numbers[i]);
                     block.Level = heading.Groups[1].Value.Length;
                     string content = heading.Groups[2].Success ? heading.Groups[2].Value : "";
-                    content = AtxClosing.Replace(content, "").Trim();
+                    if (content.IndexOf('%') >= 0 && i + 1 < lines.Count)
+                    {
+                        int last = EndOfCommentedFormula(new StringBuilder(content), lines, i + 1);
+                        if (last > i)
+                        {
+                            var joined = new StringBuilder(content);
+                            while (i < last) joined.Append('\n').Append(lines[++i].Text.TrimStart());
+                            block.SourceEndLine = numbers[i];
+                            content = joined.ToString();
+                        }
+                    }
+                    content = TrimHeading(content);
                     block.RawText = content;
                     result.Add(block);
                     i++;
@@ -229,7 +271,7 @@ namespace CodexMarkdownReader.Markdown
                         result.Add(heading);
                         return i + 1;
                     }
-                    if (CanInterruptParagraph(lines, i)) break;
+                    if (CanInterruptParagraph(lines, i) && !ContinuesFormula(text, lines, i)) break;
                 }
                 if (text.Length > 0) text.Append('\n');
                 text.Append(line.TrimStart());
@@ -240,6 +282,53 @@ namespace CodexMarkdownReader.Markdown
             paragraph.RawText = text.ToString().TrimEnd();
             if (paragraph.RawText.Length > 0) result.Add(paragraph);
             return Math.Max(i, index + 1);
+        }
+
+        // A plus or minus after a TeX comment is often the next term, not
+        // a list. Only override a Markdown break for a complete math span.
+        private bool ContinuesFormula(StringBuilder text, List<SourceLine> lines, int next)
+        {
+            string line = lines[next].Text.TrimStart();
+            if (line.Length == 0 || "+-*>".IndexOf(line[0]) < 0) return false;
+            return EndOfCommentedFormula(text, lines, next) >= next;
+        }
+
+        private int EndOfCommentedFormula(StringBuilder text, List<SourceLine> lines, int next)
+        {
+            if (mathProbeWork <= 0) return -1;
+            const int limit = 4096;
+            int window = Math.Min(text.Length, limit);
+            mathProbeWork -= window;
+            string before = text.ToString(text.Length - window, window);
+            if (before.IndexOf('%') < 0 || (before.IndexOf('$') < 0 && before.IndexOf(@"\(", StringComparison.Ordinal) < 0)) return -1;
+            var probe = new StringBuilder(before);
+            for (int i = next; i < lines.Count && probe.Length - window < limit; i++)
+            {
+                string value = lines[i].Text;
+                if (TextUtil.IsBlank(value)) break;
+                int length = Math.Min(value.Length, window + limit - probe.Length);
+                probe.Append('\n').Append(value, 0, length);
+            }
+            string sample = probe.ToString();
+            mathProbeWork -= sample.Length;
+            InlineParser parser = InlineParser.TableScanner(sample);
+            for (int i = 0; i < window; i++)
+            {
+                if (sample[i] != '$' && sample[i] != '\\') continue;
+                int span = parser.MathSpan(sample, i);
+                if (span > 0)
+                {
+                    if (i + span > window && sample.IndexOf('%', i, window - i) >= 0)
+                    {
+                        int last = next - 1;
+                        for (int p = window; p < i + span; p++) if (sample[p] == '\n') last++;
+                        return last;
+                    }
+                    i += span - 1;
+                }
+                else if (sample[i] == '\\') i++;
+            }
+            return -1;
         }
 
         private bool CanInterruptParagraph(List<SourceLine> lines, int i)
@@ -336,7 +425,7 @@ namespace CodexMarkdownReader.Markdown
             memo.PrepareMath(lines);
             int start = memo.LineStarts[index] + lines[index].Text.Length - first.Length + 2;
             int reusableFrom;
-            int close = TexSource.FindBlockClose(memo.MathText, start, closer, out reusableFrom);
+            int close = TexSource.FindBlockClose(memo.MathText, start, closer, out reusableFrom, ref mathScanWork);
             if (close < 0)
             {
                 int next = Array.BinarySearch(memo.LineStarts, reusableFrom);
@@ -646,6 +735,7 @@ namespace CodexMarkdownReader.Markdown
                 {
                     item.IsTask = true;
                     item.TaskChecked = task.Groups[1].Value != " ";
+                    item.TaskColumn = itemLines[0].SourceStart + 1;
                     itemLines[0] = itemLines[0].AfterCharacters(task.Length);
                 }
                 item.Children = ParseBlocks(itemLines, itemNumbers, depth + 1);
@@ -721,8 +811,32 @@ namespace CodexMarkdownReader.Markdown
 
         internal static List<string> SplitTableRow(string line)
         {
+            return SplitTableRowMapped(line, null);
+        }
+
+        // Build this map only on explicit source navigation. The actual splitter
+        // knows which backslashes belong to the cell and which escape a pipe.
+        internal static string TableSourceText(string line, out List<int> escapes)
+        {
+            escapes = new List<int>();
+            if (line.IndexOf("\\|", StringComparison.Ordinal) < 0) return line;
+            SplitTableRowMapped(line, escapes);
+            if (escapes.Count == 0) return line;
+            var text = new StringBuilder(line.Length);
+            int start = 0;
+            foreach (int slash in escapes)
+            {
+                text.Append(line, start, slash - start);
+                start = slash + 1;
+            }
+            return text.Append(line, start, line.Length - start).ToString();
+        }
+
+        private static List<string> SplitTableRowMapped(string line, List<int> escapes)
+        {
             string value = line.Trim();
-            if (value.StartsWith("|", StringComparison.Ordinal)) value = value.Substring(1);
+            int sourceOffset = escapes == null ? 0 : line.Length - line.TrimStart().Length;
+            if (value.StartsWith("|", StringComparison.Ordinal)) { value = value.Substring(1); sourceOffset++; }
             if (value.EndsWith("|", StringComparison.Ordinal))
             {
                 int k = value.Length - 2;
@@ -742,6 +856,9 @@ namespace CodexMarkdownReader.Markdown
                     int span = scanner.MathSpan(value, i);
                     if (span > 0)
                     {
+                        if (escapes != null)
+                            for (int p = i; p + 1 < i + span; p++)
+                                if (value[p] == '\\' && value[p + 1] == '|') escapes.Add(sourceOffset + p);
                         cell.Append(value.Substring(i, span).Replace("\\|", "|"));
                         i += span - 1;
                         continue;
@@ -749,7 +866,11 @@ namespace CodexMarkdownReader.Markdown
                 }
                 if (ch == '\\' && i + 1 < value.Length && (value[i+1] == '\\' || value[i+1] == '$'))
                 { cell.Append(ch).Append(value[++i]); continue; }
-                if (ch == '\\' && i + 1 < value.Length && value[i + 1] == '|') { cell.Append('|'); i++; continue; }
+                if (ch == '\\' && i + 1 < value.Length && value[i + 1] == '|')
+                {
+                    if (escapes != null) escapes.Add(sourceOffset + i);
+                    cell.Append('|'); i++; continue;
+                }
                 if (ch == '`')
                 {
                     int run = 0;
@@ -836,6 +957,8 @@ namespace CodexMarkdownReader.Markdown
             }
             while (inner.Count > 1 && TextUtil.IsBlank(inner[inner.Count - 1].Text)) { inner.RemoveAt(inner.Count - 1); innerNumbers.RemoveAt(innerNumbers.Count - 1); }
             string key = start.Groups[1].Value.ToUpperInvariant();
+            if (mergeFootnotes != null && !mergeFootnotes.Add(key))
+                throw new System.IO.IOException("第 " + (numbers[index] + 1) + " 行脚注标识重复，请先修改。");
             if (!document.Footnotes.ContainsKey(key))
             {
                 FootnoteDefinition definition = new FootnoteDefinition();
@@ -855,8 +978,11 @@ namespace CodexMarkdownReader.Markdown
             InlineParser inline = new InlineParser(document);
             HashSet<string> usedIds = new HashSet<string>(StringComparer.Ordinal);
             ParseInlines(document.Blocks, inline, usedIds, true);
-            for (int i = 0; i < document.UsedFootnotes.Count; i++)
-                ParseInlines(document.UsedFootnotes[i].Blocks, inline, usedIds, false);
+            if (mergeFootnotes != null)
+                foreach (var note in document.Footnotes.Values) ParseInlines(note.Blocks, inline, usedIds, false);
+            else
+                for (int i = 0; i < document.UsedFootnotes.Count; i++)
+                    ParseInlines(document.UsedFootnotes[i].Blocks, inline, usedIds, false);
             foreach (FootnoteDefinition note in document.UsedFootnotes) note.AvoidHeadingCollisions(usedIds);
         }
 
@@ -904,7 +1030,8 @@ namespace CodexMarkdownReader.Markdown
                         foreach (List<string> row in block.RawRows)
                         {
                             List<List<Inline>> cells = new List<List<Inline>>();
-                            for (int c = 0; c < block.Aligns.Count; c++) cells.Add(inline.Parse(c < row.Count ? row[c] : ""));
+                            int width = mergeFootnotes == null ? block.Aligns.Count : Math.Max(block.Aligns.Count, row.Count);
+                            for (int c = 0; c < width; c++) cells.Add(inline.Parse(c < row.Count ? row[c] : ""));
                             block.Rows.Add(cells);
                         }
                         break;

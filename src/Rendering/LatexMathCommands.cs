@@ -118,14 +118,21 @@ namespace CodexMarkdownReader.Rendering
             return Command(name, start, style, single);
         }
 
+        private bool FindMacro(string name, out MathMacro macro)
+        {
+            if (!context.Macros.TryGetValue(name, out macro)) return BuiltinMacros.TryGetValue(name, out macro);
+            UsedDocumentMacro = true;
+            return true;
+        }
+
         /// <summary>One command (already read). Returns null when it produced nothing or was replaced by its expansion.</summary>
         private Atom Command(string name, int start, MathStyle style, bool single)
         {
             MathMacro macro;
-            if (context.Macros.TryGetValue(name, out macro) || BuiltinMacros.TryGetValue(name, out macro))
+            if (FindMacro(name, out macro))
             {
                 if (macro.Primitive != null) return PrimitiveCommand(macro.Primitive, start, style, single);
-                Splice(start, ExpandMacro(macro));
+                Splice(start, ExpandMacro(macro, start, 0));
                 return null;
             }
             return PrimitiveCommand(name, start, style, single);
@@ -315,7 +322,9 @@ namespace CodexMarkdownReader.Rendering
                     {
                         string key = ReadTexGroupText().Trim();
                         string tag;
-                        string text = context.Labels.TryGetValue(key, out tag) ? tag : "??";
+                        bool known = context.Labels.TryGetValue(key, out tag);
+                        if (!known) UnresolvedReferences.Add(key);
+                        string text = known ? tag : "??";
                         return new Atom(AtomClass.Ord, TextRun(name == "eqref" ? "(" + text + ")" : text, TextFace, style), style);
                     }
                 case "newcommand":
@@ -572,7 +581,7 @@ namespace CodexMarkdownReader.Rendering
 
         // ------------------------------------------------------------------ macros
 
-        private string ExpandMacro(MathMacro macro)
+        private string ExpandMacro(MathMacro macro, int start, int grouping)
         {
             string[] arguments = new string[Math.Max(0, Math.Min(9, macro.Arity))];
             for (int i = 0; i < arguments.Length; i++)
@@ -584,6 +593,8 @@ namespace CodexMarkdownReader.Rendering
                 }
                 else arguments[i] = ReadTexGroupText();
             }
+            int room = ExpansionRoom(start) - grouping;
+            if (room < 0) throw new InvalidOperationException("公式累计展开过长");
             StringBuilder body = new StringBuilder();
             string text = macro.Body;
             bool afterArgument = false;
@@ -593,6 +604,7 @@ namespace CodexMarkdownReader.Rendering
                 if (c == '\\' && i + 1 < text.Length && !IsLetter(text[i + 1]))
                 {
                     // \# \\ \{ ...: an escaped character, never a parameter (\text{\#1} keeps its #1).
+                    CheckExpansion(room, body.Length, 2);
                     body.Append(c).Append(text[i + 1]);
                     afterArgument = false;
                     i++;
@@ -609,7 +621,9 @@ namespace CodexMarkdownReader.Rendering
                             string argument = arguments[index];
                             // TeX substitutes tokens: \alpha followed by x stays two tokens, so the text gets a space
                             // wherever a command name would otherwise run into a letter.
-                            if (argument.Length > 0 && IsLetter(argument[0]) && EndsWithControlWord(body)) body.Append(' ');
+                            bool separate = argument.Length > 0 && IsLetter(argument[0]) && EndsWithControlWord(body);
+                            CheckExpansion(room, body.Length, argument.Length + (separate ? 1 : 0));
+                            if (separate) body.Append(' ');
                             body.Append(argument);
                         }
                         afterArgument = true;
@@ -618,19 +632,31 @@ namespace CodexMarkdownReader.Rendering
                     }
                     if (next == '#')
                     {
+                        CheckExpansion(room, body.Length, 1);
                         body.Append('#');
                         afterArgument = false;
                         i++;
                         continue;
                     }
                 }
-                if (afterArgument && IsLetter(c) && EndsWithControlWord(body)) body.Append(' ');
+                bool space = afterArgument && IsLetter(c) && EndsWithControlWord(body);
+                CheckExpansion(room, body.Length, space ? 2 : 1);
+                if (space) body.Append(' ');
                 afterArgument = false;
                 body.Append(c);
             }
             // \R x must not become \Rx.
-            if (body.Length > 0 && IsLetter(body[body.Length - 1]) && position < source.Length && IsLetter(source[position])) body.Append(' ');
+            if (body.Length > 0 && IsLetter(body[body.Length - 1]) && position < source.Length && IsLetter(source[position]))
+            {
+                CheckExpansion(room, body.Length, 1);
+                body.Append(' ');
+            }
             return body.ToString();
+        }
+
+        internal static void CheckExpansion(int room, int used, int addition)
+        {
+            if (addition > room - used) throw new InvalidOperationException("公式累计展开过长");
         }
 
         /// <summary>True when the text ends with a command name such as \alpha (and not with a line break \\ before letters).</summary>
@@ -661,7 +687,7 @@ namespace CodexMarkdownReader.Rendering
             }
             string body = ReadTexGroupText();
             if (command == "providecommand" && (context.Macros.ContainsKey(name) || BuiltinMacros.ContainsKey(name) || LatexSymbols.Commands.ContainsKey(name))) return;
-            context.Macros[name] = new MathMacro(arity, optional, body);
+            SetMacro(name, new MathMacro(arity, optional, body));
         }
 
         private void DefineDef()
@@ -683,7 +709,7 @@ namespace CodexMarkdownReader.Rendering
                 break;
             }
             string body = ReadTexGroupText();
-            context.Macros[name] = new MathMacro(arity, null, body);
+            SetMacro(name, new MathMacro(arity, null, body));
         }
 
         /// <summary>
@@ -708,7 +734,7 @@ namespace CodexMarkdownReader.Rendering
                 else meaning = MathMacro.ForPrimitive(targetName);
             }
             else meaning = new MathMacro(0, null, target);
-            context.Macros[name] = meaning;
+            SetMacro(name, meaning);
         }
 
         private void DeclareOperator()
@@ -717,7 +743,7 @@ namespace CodexMarkdownReader.Rendering
             string target = ReadTexGroupText().Trim();
             string text = ReadTexGroupText();
             if (target.Length < 2 || target[0] != '\\') throw new NotSupportedException("\\DeclareMathOperator 的写法有误");
-            context.Macros[target.Substring(1)] = new MathMacro(0, null, (limits ? "\\operatorname*{" : "\\operatorname{") + text + "}");
+            SetMacro(target.Substring(1), new MathMacro(0, null, (limits ? "\\operatorname*{" : "\\operatorname{") + text + "}"));
         }
 
         /// <summary>\dv and \pdv of the physics package: \dv{x}, \dv{f}{x}, \dv[n]{f}{x}, \pdv{f}{x}{y}.</summary>
@@ -774,6 +800,7 @@ namespace CodexMarkdownReader.Rendering
             else if (level == "1") outer = style.WithLevel(MathLevel.Text, style.Cramped);
             else if (level == "2") outer = style.WithLevel(MathLevel.Script, style.Cramped);
             else if (level == "3") outer = style.WithLevel(MathLevel.ScriptScript, style.Cramped);
+            else if (level.Length != 0) throw new NotSupportedException("分数样式须为空或 0、1、2、3");
             double rule = MathMetrics.Rule(outer.Size);
             if (thickness.Length > 0 && !TryParseDimension(thickness, outer.Size, out rule)) throw new NotSupportedException("无法识别的长度 " + thickness);
             MathBox numerator = ParseArgument(outer.ForNumerator());
@@ -1086,27 +1113,30 @@ namespace CodexMarkdownReader.Rendering
                 case "Bmatrix*":
                 case "vmatrix*":
                 case "Vmatrix*":
+                case "smallmatrix": case "smallmatrix*":
+                case "psmallmatrix": case "psmallmatrix*":
+                case "bsmallmatrix": case "bsmallmatrix*":
+                case "Bsmallmatrix": case "Bsmallmatrix*":
+                case "vsmallmatrix": case "vsmallmatrix*":
+                case "Vsmallmatrix": case "Vsmallmatrix*":
                     {
                         string align = "c";
                         if (name.EndsWith("*", StringComparison.Ordinal))
                         {
                             string option = (ReadBracketText() ?? "c").Trim();
                             if (option == "l" || option == "r" || option == "c") align = option;
+                            else throw new NotSupportedException("矩阵对齐方式仅支持 l、r 或 c");
                         }
-                        MathStyle cell = CellStyle(style);
+                        bool small = name.Contains("small");
+                        MathStyle cell = small ? style.WithLevel(MathLevel.Script, false) : CellStyle(style);
                         TableData table = ParseCells(cell, name, false, false, 0);
-                        MathBox box = BuildTable("matrix", table, cell, align, null, 1.0, 0, 0, 0.84, 0.36, false, false);
-                        string kind = name.TrimEnd('*');
+                        MathBox box = small ? BuildTable("smallmatrix", table, cell, align, null, 0.55, 0, 0, 0.6, 0.25, false, false)
+                            : BuildTable("matrix", table, cell, align, null, 1.0, 0, 0, 0.84, 0.36, false, false);
+                        string kind = name.TrimEnd('*').Replace("small", "");
                         if (kind == "matrix") return new Atom(AtomClass.Ord, box, style);
                         string left = kind == "pmatrix" ? "(" : kind == "bmatrix" ? "[" : kind == "Bmatrix" ? "{" : kind == "vmatrix" ? "|" : "‖";
                         string right = kind == "pmatrix" ? ")" : kind == "bmatrix" ? "]" : kind == "Bmatrix" ? "}" : kind == "vmatrix" ? "|" : "‖";
                         return new Atom(AtomClass.Inner, Fence(box, left, right, style), style);
-                    }
-                case "smallmatrix":
-                    {
-                        MathStyle cell = style.WithLevel(MathLevel.Script, false);
-                        TableData table = ParseCells(cell, name, false, false, 0);
-                        return new Atom(AtomClass.Ord, BuildTable("smallmatrix", table, cell, "c", null, 0.55, 0, 0, 0.6, 0.25, false, false), style);
                     }
                 case "array":
                 case "darray":
@@ -1114,7 +1144,7 @@ namespace CodexMarkdownReader.Rendering
                     {
                         ReadBracketText();
                         bool[] lines;
-                        string align = ParseColumnSpec(ReadTexGroupText(), out lines);
+                        string align = ReadColumnSpec(ReadTexGroupText(), out lines, ref remainingWork);
                         MathStyle cell = name == "darray" ? style.WithLevel(MathLevel.Display, false) : name == "subarray" ? style.WithLevel(MathLevel.Script, false) : CellStyle(style);
                         TableData table = ParseCells(cell, name, false, false, 0);
                         bool small = name == "subarray";
@@ -1186,72 +1216,100 @@ namespace CodexMarkdownReader.Rendering
             throw new NotSupportedException("暂不支持的环境 " + name);
         }
 
-        /// <summary>Column alignments of an array: l c r (p{..} counts as l), | for vertical lines, @{..} and !{..} ignored.</summary>
+        /// <summary>Parse column specs without ever materialising the expanded TeX string.</summary>
         internal static string ParseColumnSpec(string spec, out bool[] lines)
         {
-            StringBuilder align = new StringBuilder();
-            List<bool> before = new List<bool>();
-            bool line = false;
-            string text = spec ?? "";
-            int guard = 0;
-            for (int i = 0; i < text.Length && guard++ < 1000; i++)
-            {
-                char c = text[i];
-                if (c == '|')
-                {
-                    line = true;
-                    continue;
-                }
-                if (c == 'l' || c == 'c' || c == 'r' || c == 'p' || c == 'm' || c == 'b' || c == 'X')
-                {
-                    before.Add(line);
-                    line = false;
-                    align.Append(c == 'c' || c == 'r' ? c : 'l');
-                    if ((c == 'p' || c == 'm' || c == 'b') && i + 1 < text.Length && text[i + 1] == '{') i = SkipGroup(text, i + 1);
-                    continue;
-                }
-                if ((c == '@' || c == '!' || c == '>' || c == '<') && i + 1 < text.Length && text[i + 1] == '{')
-                {
-                    i = SkipGroup(text, i + 1);
-                    continue;
-                }
-                if (c == '*' && i + 1 < text.Length && text[i + 1] == '{')
-                {
-                    int countEnd = SkipGroup(text, i + 1);
-                    int count;
-                    string countText = text.Substring(i + 2, Math.Max(0, countEnd - i - 2));
-                    if (countEnd + 1 < text.Length && text[countEnd + 1] == '{' &&
-                        Int32.TryParse(countText.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out count) && count > 0 && count <= 20)
-                    {
-                        int patternEnd = SkipGroup(text, countEnd + 1);
-                        string pattern = text.Substring(countEnd + 2, Math.Max(0, patternEnd - countEnd - 2));
-                        StringBuilder repeated = new StringBuilder();
-                        for (int k = 0; k < count; k++) repeated.Append(pattern);
-                        text = repeated.ToString() + text.Substring(Math.Min(text.Length, patternEnd + 1));
-                        i = -1;
-                    }
-                    continue;
-                }
-            }
-            before.Add(line);
-            lines = before.ToArray();
-            return align.Length == 0 ? "c" : align.ToString();
+            int budget = MaxExpansionWork;
+            return ReadColumnSpec(spec, out lines, ref budget);
         }
 
-        /// <summary>Index of the brace closing the group that opens at <paramref name="open"/>.</summary>
-        private static int SkipGroup(string text, int open)
+        private static string ReadColumnSpec(string spec, out bool[] lines, ref int budget)
         {
-            int level = 0;
-            for (int i = open; i < text.Length; i++)
+            string text = spec ?? "";
+            if (text.Length > MaxExpandedLength) throw new InvalidOperationException("公式列格式过长");
+            var columns = new ColumnSpec();
+            columns.Parse(text, 0, text.Length, 0, ref budget);
+            columns.Lines.Add(columns.Line);
+            lines = columns.Lines.ToArray();
+            return columns.Align.Length == 0 ? "c" : columns.Align.ToString();
+        }
+
+        private sealed class ColumnSpec
+        {
+            internal readonly StringBuilder Align = new StringBuilder();
+            internal readonly List<bool> Lines = new List<bool>();
+            internal bool Line;
+            private int expanded;
+
+            private static int Group(string text, int open, int limit)
             {
-                if (text[i] == '{') level++;
-                else if (text[i] == '}')
+                if (open < limit && text[open] == '{')
                 {
-                    level--;
-                    if (level == 0) return i;
+                    int end = GroupEnd(text, open, limit, false);
+                    if (end < limit) return end;
+                }
+                throw new InvalidOperationException("公式列格式的花括号不配对");
+            }
+
+            internal void Parse(string text, int start, int end, int depth, ref int budget)
+            {
+                if (depth >= MaxDepth || end - start > budget) throw new InvalidOperationException("公式列格式过于复杂");
+                budget -= end - start;
+                for (int i = start; i < end;)
+                {
+                    int first = i;
+                    char c = text[i++];
+                    if (c == '*')
+                    {
+                        while (i < end && Char.IsWhiteSpace(text[i])) i++;
+                        int countEnd = Group(text, i, end);
+                        int count;
+                        if (countEnd - i > 12 || !Int32.TryParse(text.Substring(i + 1, countEnd - i - 1).Trim(),
+                            NumberStyles.None, CultureInfo.InvariantCulture, out count) || count < 1 || count > MaxTableColumns)
+                            throw new InvalidOperationException("公式列格式重复次数必须在 1 到 128 之间");
+                        i = countEnd + 1;
+                        while (i < end && Char.IsWhiteSpace(text[i])) i++;
+                        int patternEnd = Group(text, i, end);
+                        var pattern = new ColumnSpec();
+                        pattern.Parse(text, i + 1, patternEnd, depth + 1, ref budget);
+                        int columns = pattern.Align.Length * count;
+                        if (columns > MaxTableColumns - Align.Length) throw new InvalidOperationException("公式表格超过 128 列");
+                        if (pattern.expanded > (MaxExpandedLength - expanded) / count || count + columns > budget)
+                            throw new InvalidOperationException("公式列格式展开过长");
+                        budget -= count + columns;
+                        expanded += count * pattern.expanded;
+                        for (int k = 0; k < count; k++)
+                        {
+                            for (int j = 0; j < pattern.Align.Length; j++)
+                            {
+                                Lines.Add(Line || pattern.Lines[j]);
+                                Line = false;
+                                Align.Append(pattern.Align[j]);
+                            }
+                            Line |= pattern.Line;
+                        }
+                        i = patternEnd + 1;
+                        continue;
+                    }
+                    if (c == '|') Line = true;
+                    else if ("lcrpmbX".IndexOf(c) >= 0)
+                    {
+                        if (Align.Length >= MaxTableColumns) throw new InvalidOperationException("公式表格超过 128 列");
+                        Lines.Add(Line);
+                        Line = false;
+                        Align.Append(c == 'c' || c == 'r' ? c : 'l');
+                    }
+                    if ("pmb@!><".IndexOf(c) >= 0)
+                    {
+                        while (i < end && Char.IsWhiteSpace(text[i])) i++;
+                        if (i < end && text[i] == '{') i = Group(text, i, end) + 1;
+                    }
+                    else if (c == '\\' && i < end) i++;
+                    else if (c == '{' || c == '}') throw new InvalidOperationException("公式列格式多余的花括号");
+                    expanded += i - first;
+                    if (expanded > MaxExpandedLength) throw new InvalidOperationException("公式列格式展开过长");
                 }
             }
-            return text.Length - 1;
         }
 
         // ------------------------------------------------------------------ text

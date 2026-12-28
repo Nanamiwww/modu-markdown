@@ -203,7 +203,8 @@ namespace CodexMarkdownReader.Core
             if (data.Length < 4) return 0;
             if (data[0] == 255 && data[1] == 254 && data[2] == 0 && data[3] == 0) return 12000;
             if (data[0] == 0 && data[1] == 0 && data[2] == 254 && data[3] == 255) return 12001;
-            if (data.Length % 2 != 0 || data[0] >= 0xEF) return 0;
+            if (data.Length % 2 != 0 || (data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF) ||
+                (data[0] == 0xFE && data[1] == 0xFF) || (data[0] == 0xFF && data[1] == 0xFE)) return 0;
             int pairs = Math.Min(2048, data.Length / 2), le = 0, be = 0;
             for (int i = 0; i < pairs * 2; i += 2)
             {
@@ -282,11 +283,31 @@ namespace CodexMarkdownReader.Core
             using (SHA256 sha = SHA256.Create()) return Convert.ToBase64String(sha.ComputeHash(bytes ?? new byte[0]));
         }
 
+        internal const int MaxDocumentBytes = 32 * 1024 * 1024;
+        internal static int CheckedDocumentLength(long size)
+        {
+            if (size < 0 || size > MaxDocumentBytes)
+                throw new IOException("此文件超过 32 MiB 的文档读取上限，请先将它拆分为较小的笔记。");
+            return (int)size;
+        }
+
         public static byte[] ReadAllBytesShared(string path)
         {
-            using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            return ReadDocument(path, FileShare.ReadWrite | FileShare.Delete);
+        }
+
+        // An automatic refresh or a proposed overwrite must not treat a writer's
+        // half-written buffer as an approved revision. Manual Open remains permissive.
+        internal static byte[] ReadStableDocument(string path)
+        {
+            return ReadDocument(path, FileShare.Read);
+        }
+
+        private static byte[] ReadDocument(string path, FileShare sharing)
+        {
+            using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, sharing))
             {
-                byte[] buffer = new byte[stream.Length];
+                byte[] buffer = new byte[CheckedDocumentLength(stream.Length)];
                 int offset = 0;
                 while (offset < buffer.Length)
                 {
@@ -306,25 +327,37 @@ namespace CodexMarkdownReader.Core
             WriteAtomic(path, bytes, true);
         }
 
-        internal static void WriteAtomic(string path, byte[] bytes, bool retainOnReplaceFailure)
+        internal static void WriteAtomic(string path, byte[] bytes, bool retainOnReplaceFailure, ExportProgress progress = null,
+            Action beforeReplace = null)
         {
             string full = Path.GetFullPath(path);
             string directory = Path.GetDirectoryName(full);
             if (String.IsNullOrEmpty(directory)) directory = Environment.CurrentDirectory;
             Directory.CreateDirectory(directory);
-            string stem = full.Length < 222 && Path.GetFileName(full).Length <= 217 ? "." + Path.GetFileName(full) + "." : ".m-";
-            string temporary = Path.Combine(directory, stem + Guid.NewGuid().ToString("N").Substring(0, stem == ".m-" ? 12 : 32) + ".tmp");
-            bool keepTemporary = false;
+            string temporary = TemporaryBeside(full);
+            bool keepTemporary = false, created = false;
             try
             {
                 using (FileStream stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    stream.Write(bytes, 0, bytes.Length);
+                    created = true;
+                    for (int i=0; i<bytes.Length; )
+                    {
+                        int chunk = Math.Min(131072, bytes.Length-i);
+                        if (progress!=null) progress.Report(.8+.19*i/bytes.Length,"正在写入文件");
+                        stream.Write(bytes, i, chunk);
+                        i += chunk;
+                    }
                     stream.Flush(true);
                 }
+                if (progress!=null) { progress.Publish(temporary,full); return; }
+                // Check the approved destination again after slow backup and staging I/O.
+                // A rejected write leaves the editor dirty and discards only our staging file.
+                bool replace = File.Exists(full);
+                if (beforeReplace != null) beforeReplace();
                 try
                 {
-                    if (File.Exists(full)) ReplaceFromSameDirectory(temporary, full);
+                    if (replace) ReplaceFromSameDirectory(temporary, full, beforeReplace);
                     else File.Move(temporary, full);
                 }
                 catch (Exception ex)
@@ -335,36 +368,45 @@ namespace CodexMarkdownReader.Core
                         Environment.NewLine + temporary + Environment.NewLine + ex.Message, ex);
                 }
             }
-            finally { try { if (!keepTemporary && File.Exists(temporary)) File.Delete(temporary); } catch { } }
+            finally { try { if (created && !keepTemporary && File.Exists(temporary)) File.Delete(temporary); } catch { } }
         }
 
-        internal static void ReplaceFromSameDirectory(string temporary, string target)
+        internal static string TemporaryBeside(string path)
+        {
+            string full = Path.GetFullPath(path);
+            bool shortName = full.Length >= 222 || Path.GetFileName(full).Length > 217;
+            string prefix = shortName ? ".m-" : "." + Path.GetFileName(full) + ".";
+            return Path.Combine(Path.GetDirectoryName(full), prefix + Guid.NewGuid().ToString("N").Substring(0, shortName ? 12 : 32) + ".tmp");
+        }
+
+        internal static void ReplaceFromSameDirectory(string temporary, string target, Action revalidate = null)
         {
             // ReplaceFile can move the original away before reporting failure. Giving it a backup
             // name keeps that version recoverable even in the middle of the replacement.
             string backup = Path.Combine(Path.GetDirectoryName(temporary), ".modu-" + Guid.NewGuid().ToString("N").Substring(0, 12) + ".bak");
             try
             {
-                try
+                for (int retry = 0; ; retry++)
                 {
-                    for (int retry = 0; ; retry++)
+                    // A reader may block replacement, then release its handle just as
+                    // another writer changes the file. Approval expires across a wait.
+                    if (retry > 0 && revalidate != null) revalidate();
+                    try { File.Replace(temporary, target, backup, true); break; }
+                    catch (PlatformNotSupportedException) { }
+                    catch (IOException ex)
                     {
-                        try { File.Replace(temporary, target, backup, true); break; }
-                        catch (IOException busy)
+                        int code = ex.HResult & 65535;
+                        if (retry < 3 && (code == 32 || code == 33) && !File.Exists(backup) && File.Exists(temporary))
                         {
-                            int code = busy.HResult & 65535;
-                            if (retry >= 3 || (code != 32 && code != 33) || File.Exists(backup) || !File.Exists(temporary)) throw;
                             System.Threading.Thread.Sleep(25 * (retry + 1));
+                            continue;
                         }
+                        // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_CALL_NOT_IMPLEMENTED.
+                        if (code != 1 && code != 50 && code != 120) throw;
                     }
-                }
-                catch (PlatformNotSupportedException) { RenameOverExisting(temporary, target); }
-                catch (IOException ex)
-                {
-                    int error = ex.HResult & 0xffff;
-                    // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_CALL_NOT_IMPLEMENTED.
-                    if (error != 1 && error != 50 && error != 120) throw;
+                    if (revalidate != null) revalidate();
                     RenameOverExisting(temporary, target);
+                    break;
                 }
             }
             catch (Exception ex)

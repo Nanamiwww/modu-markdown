@@ -22,11 +22,17 @@ namespace CodexMarkdownReader.Rendering
             if (FlowDocumentRenderer.IsMathFallback(visual)) return null;
             visual.Measure(new Size(Double.PositiveInfinity, Double.PositiveInfinity));
             Size size = visual.DesiredSize;
-            if (size.Width < 1 || size.Height < 1 || size.Width > 4000 || size.Height > 2000) return null;
+            if (!(size.Width >= 1 && size.Height >= 1 && size.Width <= 4000 && size.Height <= 2000)) return null;
             visual.Arrange(new Rect(size));
             visual.UpdateLayout();
             MathImage image = new MathImage();
-            if (vector) image.DataUri = MathSvg.TryWrite(visual, size);
+            Rect bounds = new Rect(size);
+            if (vector)
+            {
+                Rect vectorBounds;
+                image.DataUri = MathSvg.TryWrite(visual, size, out vectorBounds);
+                if (image.DataUri != null) bounds = vectorBounds;
+            }
             if (image.DataUri == null)
             {
                 const double scale = 2.0;
@@ -42,14 +48,13 @@ namespace CodexMarkdownReader.Rendering
                     image.DataUri = "data:image/png;base64," + Convert.ToBase64String(stream.ToArray());
                 }
             }
-            image.Width = size.Width;
-            image.Height = size.Height;
-            image.Depth = Math.Max(0, FlowDocumentRenderer.MathDepth(visual));
+            image.Width = bounds.Width;
+            image.Height = bounds.Height;
+            image.Depth = Math.Max(0, FlowDocumentRenderer.MathDepth(visual) + bounds.Bottom - size.Height);
             image.Tag = tag;
-            if (latex.IndexOf('%') >= 0)
+            if (latex.IndexOf('%') >= 0 || String.IsNullOrEmpty(((FormulaInfo)visual.Tag).SearchSource))
             {
-                var host = (System.Windows.Controls.Border)visual;
-                image.VisibleText = LatexMathLayout.Describe((FrameworkElement)host.Child, false);
+                image.VisibleText = ((FormulaInfo)visual.Tag).SharedText;
             }
             return image;
         }

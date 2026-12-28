@@ -154,8 +154,10 @@ namespace CodexMarkdownReader.Tests
                 box.Text = tasks;
                 window.RenderForTest();
                 var task = FindLogical<InlineUIContainer>(window.PreviewDocumentForTest).Child;
-                Action click = delegate { task.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
-                    { RoutedEvent = UIElement.MouseLeftButtonUpEvent }); };
+                task.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                    { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+                Check("拖选文字松在任务框上不会修改文档", box.Text == tasks);
+                Action click = delegate { task.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); };
                 click();
                 Check("点击任务只更新对应的源码行", box.Text == tasks.Replace("[ ] first", "[x] first"));
                 if (box.CanUndo) box.Undo();

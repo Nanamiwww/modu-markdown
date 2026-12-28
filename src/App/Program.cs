@@ -12,13 +12,13 @@ using CodexMarkdownReader.UI;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("墨读 Markdown")]
-[assembly: AssemblyDescription("简洁、离线、可携带的原生 Windows Markdown 阅读器")]
+[assembly: AssemblyDescription("面向科研阅读与写作的离线 Windows Markdown 编辑器")]
 [assembly: AssemblyCompany("墨读 Markdown")]
 [assembly: AssemblyProduct("墨读 Markdown")]
 [assembly: AssemblyCopyright("Copyright © 2026")]
-[assembly: AssemblyVersion("2.3.1.2")]
-[assembly: AssemblyFileVersion("2.3.1.2")]
-[assembly: AssemblyInformationalVersion("2.3.1")]
+[assembly: AssemblyVersion("3.2.0.2")]
+[assembly: AssemblyFileVersion("3.2.0.2")]
+[assembly: AssemblyInformationalVersion(CodexMarkdownReader.ReaderApp.ProductVersion)]
 [assembly: ComVisible(false)]
 
 namespace CodexMarkdownReader
@@ -39,7 +39,7 @@ namespace CodexMarkdownReader
 
                 List<string> files = new List<string>();
                 List<string> missing = new List<string>();
-                bool positional = false, portable = false, ephemeral = false;
+                bool positional = false, portable = false, ephemeral = false, skipUpdates = false;
                 string directory = null;
                 for (int i = 0; i < args.Length; i++)
                 {
@@ -47,6 +47,7 @@ namespace CodexMarkdownReader
                     if (String.IsNullOrWhiteSpace(arg)) continue;
                     if (!positional && arg == "--") { positional = true; continue; }
                     if (!positional && arg == "--private") { ephemeral = true; continue; }
+                    if (!positional && arg == "--no-update") { skipUpdates = true; continue; }
                     if (!positional && arg == "--portable") { portable = true; continue; }
                     if (!positional && arg == "--data-dir")
                     {
@@ -60,7 +61,7 @@ namespace CodexMarkdownReader
                     if (File.Exists(full)) files.Add(full); else missing.Add(arg);
                 }
 
-                AppSettings.ConfigureStorage(directory, portable, ephemeral);
+                if (!SelectStorage(directory, portable, ephemeral)) return 1;
                 AppSettings.BackgroundWrites = true;
                 Application app = new Application();
                 app.ShutdownMode = ShutdownMode.OnLastWindowClose;
@@ -69,6 +70,7 @@ namespace CodexMarkdownReader
                 { WriteCrashLog(fatal.ExceptionObject as Exception); };
                 System.Threading.Tasks.TaskScheduler.UnobservedTaskException += delegate(object sender, System.Threading.Tasks.UnobservedTaskExceptionEventArgs problem)
                 { WriteCrashLog(problem.Exception); problem.SetObserved(); };
+                DesktopLayout.Register();
                 ReaderApp.Initialize(app);
                 ReaderApp.Settings.WriteFailed = delegate
                 {
@@ -77,12 +79,22 @@ namespace CodexMarkdownReader
                         foreach (MainWindow w in ReaderApp.MainWindows) w.ReportSettingsFailure();
                     }));
                 };
-                app.Exit += delegate { ReaderApp.Settings.FinishWrites(); };
+                bool endingSession=false;
+                app.SessionEnding += delegate { endingSession=true; };
+                app.Exit += delegate
+                {
+                    while (!ReaderApp.Settings.FinishWrites() && !endingSession)
+                    {
+                        if (MessageBox.Show("设置或最近记录尚未写入，清除的历史也可能仍在磁盘上。请检查目录权限或解除文件占用后重试。\n\n是否重试？选择“否”将退出。",
+                            "墨读 · 未能保存设置", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.Yes)!=MessageBoxResult.Yes) break;
+                    }
+                };
 
                 MainWindow first = new MainWindow(files.Count > 0 ? files[0] : null, null, true);
                 first.PendingStartupMessage = missing.Count > 0 ? "找不到以下文件：\n" + String.Join("\n", missing.ToArray()) : null;
                 first.Show();
-                for (int i = 1; i < files.Count; i++) new MainWindow(files[i], null, false).Show();
+                if (!skipUpdates) ReleaseChannel.Start(app);
+                for (int i = 1; i < files.Count; i++) first.OpenStartupTab(files[i]);
                 return app.Run();
             }
             catch (Exception ex)
@@ -91,6 +103,30 @@ namespace CodexMarkdownReader
                 WriteCrashLog(ex);
                 MessageBox.Show(ex.Message, "墨读 Markdown", MessageBoxButton.OK, MessageBoxImage.Error);
                 return 2;
+            }
+        }
+
+        private static bool SelectStorage(string directory, bool portable, bool ephemeral)
+        {
+            for (;;)
+            {
+                try { AppSettings.ConfigureStorage(directory, portable, ephemeral); return true; }
+                catch (Exception ex)
+                {
+                    MessageBoxResult choice = MessageBox.Show(
+                        "无法写入当前数据目录。\n" + ex.Message +
+                        "\n\n选择“是”改用一个可写目录（仅本次，不移动旧数据）。\n" +
+                        "选择“否”以临时会话打开，不保存设置、批注或自动草稿。\n选择“取消”退出。",
+                        "墨读 · 选择数据目录", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
+                    if (choice == MessageBoxResult.Cancel) return false;
+                    if (choice == MessageBoxResult.No) { AppSettings.ConfigureStorage(null, false, true); return true; }
+                }
+                using (var dialog = new System.Windows.Forms.FolderBrowserDialog {
+                    Description = "选择本次会话存放历史、设置、批注和草稿的可写文件夹" })
+                {
+                    if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK) return false;
+                    directory = dialog.SelectedPath;
+                }
             }
         }
 
@@ -158,7 +194,8 @@ namespace CodexMarkdownReader
         public static AppSettings Settings { get; private set; }
         public static Palette Palette { get; private set; }
         public static ImageCache Images { get; private set; }
-        public static string Version { get { return "2.3.1"; } }
+        internal const string ProductVersion = "3.2.0";
+        public static string Version { get { return ProductVersion; } }
 
         public static void Initialize(Application app)
         {

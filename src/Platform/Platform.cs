@@ -99,7 +99,7 @@ internal static class DefaultAppIntegration
                     {
                         if (entry == null) continue;
                         string data = entry.GetValue("") as string;
-                        if (data == quoted + " \"%1\"" || data == quoted + ",0" || data == "open" || data == "Markdown 文档") entry.DeleteValue("", false);
+                        if (String.Equals(data, quoted + " \"%1\"", StringComparison.OrdinalIgnoreCase) || String.Equals(data, quoted + ",0", StringComparison.OrdinalIgnoreCase) || data == "open" || data == "Markdown 文档") entry.DeleteValue("", false);
                         if (entry.ValueCount != 0 || entry.SubKeyCount != 0) continue;
                     }
                     Registry.CurrentUser.DeleteSubKey(key, false);

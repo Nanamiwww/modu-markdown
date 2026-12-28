@@ -14,14 +14,15 @@ namespace CodexMarkdownReader.UI
 {
     public sealed partial class MainWindow
     {
-        private HtmlExporter SaveHtml(MarkdownDocument document, string target)
+        private HtmlExporter SaveHtml(MarkdownDocument document, string target, WebBundle bundle = null, ExportTarget targetBeforeOptions = null)
         {
             string root = String.IsNullOrEmpty(currentPath) ? null : Path.GetDirectoryName(currentPath);
-            var images = DocumentImages.Collect(document, root);
+            var destination = targetBeforeOptions ?? new ExportTarget(target);
+            var images = PublicationImages(document);
             var allowed = new Dictionary<string, DocumentImage>(StringComparer.OrdinalIgnoreCase);
             var boxes = new List<CheckBox>();
-            var dialog = new Window { Owner = this, Title = "导出 HTML", Width = 680, MaxWidth = SystemParameters.WorkArea.Width,
-                MaxHeight = SystemParameters.WorkArea.Height * .9, SizeToContent = SizeToContent.Height,
+            var dialog = new Window { Owner = Host, Title = bundle == null ? "导出 HTML" : "分享离线压缩包", Width = 680, MaxWidth = DesktopLayout.WorkArea(Host).Width,
+                MaxHeight = DesktopLayout.WorkArea(Host).Height * .9, SizeToContent = SizeToContent.Height,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
                 Foreground = ReaderApp.Palette["Text"], Background = ReaderApp.Palette["Surface"], FontSize = 14 };
             var panel = new StackPanel { Margin = new Thickness(22) };
@@ -55,7 +56,8 @@ namespace CodexMarkdownReader.UI
                 look.Click += delegate
                 {
                     BitmapSource b; int w,h;
-                    if (file.Current() && ReaderApp.Images.TryGet(file.Path, out b, out w, out h)) previewImage.Source = b;
+                    var previewCache=new ImageCache {VerifyDecode=delegate { return file.Current(); }};
+                    if (file.SealPicture(null) && previewCache.TryGet(file.Path, out b, out w, out h)) previewImage.Source = b;
                     else { previewImage.Source = null; status.Text = "预览不可用，文件可能已变更。"; }
                 };
                 DockPanel.SetDock(look, Dock.Right);
@@ -85,6 +87,12 @@ namespace CodexMarkdownReader.UI
             if (images.Count == 0) sidecar.Visibility = photos.Visibility = Visibility.Collapsed;
             var vector = option("公式用 SVG 矢量图，无法转换时自动使用 PNG", true);
             var english = option("将网页语言标记为英语", false);
+            if (bundle != null)
+            {
+                sidecar.Visibility = Visibility.Collapsed;
+                sidecar.IsChecked = true;
+                panel.Children.Add(bundle.ChooseAttachments(document,root,target));
+            }
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0,18,0,0) };
             var cancel = new Button { Content = "取消", IsCancel = true, MinWidth = 82, Margin = new Thickness(0,0,12,0) };
             var ok = new Button { Content = "导出", IsDefault = true, MinWidth = 82 };
@@ -92,17 +100,23 @@ namespace CodexMarkdownReader.UI
             ok.SetResourceReference(StyleProperty, "PrimaryButton");
             ok.Click += delegate { dialog.DialogResult = true; };
             buttons.Children.Add(cancel); buttons.Children.Add(ok); panel.Children.Add(buttons);
-            Cursor = null;
+            Host.Cursor = null;
             if (dialog.ShowDialog() != true) return null;
-            Cursor = System.Windows.Input.Cursors.Wait;
+            Host.Cursor = System.Windows.Input.Cursors.Wait;
             for (int i = 0; i < boxes.Count; i++) if (boxes[i].IsChecked == true) allowed[images[i].Path] = images[i];
             Func<string, bool, MathImage> render = MathImageRenderer.Render;
             if (vector.IsChecked == true) render = MathImageRenderer.RenderVector;
             var exporter = new HtmlExporter(root, render);
+            exporter.Bibliography = CurrentBibliography;
             exporter.ApproveImage = delegate(string path)
             {
                 DocumentImage image;
-                return allowed.TryGetValue(path, out image) && image.Current();
+                return allowed.TryGetValue(path,out image) && image.IsSelectedImage();
+            };
+            exporter.VerifyImage = delegate(string path)
+            {
+                DocumentImage image;
+                return allowed.TryGetValue(path,out image) && image.Current();
             };
             exporter.CompactPhotos = photos.IsChecked == true;
             exporter.English = english.IsChecked == true;
@@ -111,7 +125,13 @@ namespace CodexMarkdownReader.UI
             string folderPath = Path.Combine(output, folder);
             List<string> written = new List<string>();
             bool created = false;
-            if (sidecar.IsChecked == true)
+            if (bundle != null)
+            {
+                bundle.Prepare();
+                exporter.BundleLink = bundle.Link;
+                exporter.StoreImage = bundle.Image;
+            }
+            else if (sidecar.IsChecked == true)
                 exporter.StoreImage = delegate(string original, string data)
                 {
                     if (!created)
@@ -132,12 +152,40 @@ namespace CodexMarkdownReader.UI
                     }
                     return folder + "/" + name;
                 };
+            string title = DocumentTitle(document);
+            Host.Cursor = null;
             try
             {
-                string html = exporter.Export(document, DocumentTitle(document), output);
-                TextFileCodec.WriteAtomic(target, new UTF8Encoding(false).GetBytes(html), false);
-                if (created) exporter.ResourceDirectory = folder;
-                return exporter;
+                using (var worker = new PublicationWorker())
+                {
+                    return worker.Run(Host, bundle==null?"正在导出 HTML":"正在打包", delegate(ExportProgress progress)
+                    {
+                        progress.Target = destination;
+                        exporter.Progress = progress;
+                        try
+                        {
+                            foreach (var selected in allowed.Values)
+                            {
+                                progress.Check();
+                                if (LinkPolicy.IsImagePath(selected.Path))
+                                    selected.SealPicture(n=>progress.Report(0,"正在核对所选图片"));
+                            }
+                            if (bundle!=null) bundle.SealSelected(progress);
+                            string html = exporter.Export(document, title, output);
+                            progress.Check();
+                            if (bundle != null) bundle.SaveWithProgress(target,html,progress);
+                            else
+                            {
+                                var contents=new UTF8Encoding(false).GetBytes(html);
+                                exporter.WrittenHash=TextFileCodec.Hash(contents);
+                                TextFileCodec.WriteAtomic(target,contents,false,progress);
+                            }
+                            if (created) exporter.ResourceDirectory = folder;
+                            return exporter;
+                        }
+                        finally { exporter.Progress = null; }
+                    });
+                }
             }
             catch
             {

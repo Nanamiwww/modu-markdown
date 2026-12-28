@@ -39,7 +39,8 @@ namespace CodexMarkdownReader.Rendering
         public bool TryGet(string path, out BitmapSource bitmap, out int pixelWidth, out int pixelHeight)
         {
             bitmap = null; pixelWidth = 0; pixelHeight = 0;
-            if (String.IsNullOrEmpty(path) || LinkPolicy.IsDevicePath(path)) return false;
+            if (!LinkPolicy.IsOrdinaryPath(path)) return false;
+            path = Path.GetFullPath(path);
             FileInfo info;
             try
             {
@@ -47,7 +48,7 @@ namespace CodexMarkdownReader.Rendering
                 if (!info.Exists || info.Length <= 0 || info.Length > MaxFileBytes) return false;
             }
             catch { return false; }
-            string key = info.FullName + "|" + info.Length.ToString() + "|" + info.LastWriteTimeUtc.Ticks.ToString();
+            string key = info.FullName + "|" + info.Length.ToString() + "|" + info.LastWriteTimeUtc.Ticks.ToString() + "|" + CodexMarkdownReader.Core.FileRevision.ChangeTime(path);
             Entry entry;
             lock (entries)
             {
@@ -109,14 +110,19 @@ namespace CodexMarkdownReader.Rendering
             return scale;
         }
 
-        private static Entry Decode(string path)
+        // Publication uses a separate cache and checks the exact file while the
+        // decoder holds FileShare.Read. Normal browsing keeps its lazy metadata key.
+        internal Func<string,bool> VerifyDecode;
+        private Entry Decode(string path)
         {
             try
             {
                 int sourceWidth, sourceHeight;
                 BitmapSource bitmap;
+                if (!LinkPolicy.IsOrdinaryPath(path)) return null;
                 using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
+                    if (VerifyDecode!=null && !VerifyDecode(path)) return null;
                     BitmapDecoder decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
                     BitmapFrame frame = decoder.Frames[0];
                     int orientation = ExportImage.Orientation(decoder, frame);

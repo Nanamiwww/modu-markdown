@@ -10,7 +10,13 @@ namespace CodexMarkdownReader.Rendering
     {
         public static string Read(string path, bool compactPhotos = false)
         {
-            if (String.IsNullOrEmpty(path) || LinkPolicy.IsDevicePath(path)) return null;
+            return ReadChecked(path,compactPhotos,null);
+        }
+
+        internal static string ReadChecked(string path,bool compactPhotos,Func<string,bool> verify)
+        {
+            if (!LinkPolicy.IsOrdinaryPath(path)) return null;
+            path = Path.GetFullPath(path);
             try
             {
                 string extension = Path.GetExtension(path).ToLowerInvariant();
@@ -24,6 +30,7 @@ namespace CodexMarkdownReader.Rendering
                 using (MemoryStream clean = new MemoryStream())
                 {
                     if (input.Length == 0 || input.Length > ImageCache.MaxFileBytes) return null;
+                    if (verify!=null && !verify(path)) return null;
                     bool gif = extension == ".gif";
                     bool jpeg = compactPhotos && (extension == ".jpeg" || extension == ".jpg");
                     if (gif) WriteGif(input, clean);
@@ -134,9 +141,12 @@ namespace CodexMarkdownReader.Rendering
             if (sourcePixels <= 0 || sourcePixels > ImageCache.MaxSourcePixels) throw new NotSupportedException();
             int orientation = Orientation(decoder, frame);
             BitmapSource decoded = frame;
-            if (sourcePixels > ImageCache.MaxDecodePixels)
+            // Keep fine scientific lines at full resolution when safe, but bound both axes.
+            const int maxSide = 10000;
+            double factor = Math.Min(Math.Sqrt((double)ImageCache.MaxDecodePixels / sourcePixels),
+                maxSide / (double)Math.Max(frame.PixelWidth, frame.PixelHeight));
+            if (factor < 1)
             {
-                double factor = Math.Sqrt((double)ImageCache.MaxDecodePixels / sourcePixels);
                 input.Position = 0;
                 var scaled = new BitmapImage();
                 scaled.BeginInit();
@@ -146,7 +156,7 @@ namespace CodexMarkdownReader.Rendering
                 scaled.StreamSource = input;
                 scaled.EndInit();
                 decoded = scaled;
-                if ((long)decoded.PixelWidth * decoded.PixelHeight > ImageCache.MaxDecodePixels) throw new NotSupportedException();
+                if (decoded.PixelWidth > maxSide || decoded.PixelHeight > maxSide || (long)decoded.PixelWidth * decoded.PixelHeight > ImageCache.MaxDecodePixels) throw new NotSupportedException();
             }
             PixelFormat format = decoded.Format == PixelFormats.Gray16 ? PixelFormats.Gray16 :
                 decoded.Format.BitsPerPixel > 32 ? PixelFormats.Rgba64 : PixelFormats.Bgra32;
@@ -155,10 +165,27 @@ namespace CodexMarkdownReader.Rendering
             int stride = checked(pixels.PixelWidth * format.BitsPerPixel / 8);
             byte[] buffer = new byte[checked(stride * pixels.PixelHeight)];
             pixels.CopyPixels(buffer, stride, 0);
+            ClearTransparent(buffer,format);
             var clean = BitmapSource.Create(pixels.PixelWidth, pixels.PixelHeight, 96, 96, format, null, buffer, stride);
             BitmapEncoder encoder = jpeg ? (BitmapEncoder)new JpegBitmapEncoder { QualityLevel = 92 } : new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(clean));
             encoder.Save(output);
+        }
+
+        // An alpha of zero hides RGB visually but does not remove it from a PNG.
+        internal static void ClearTransparent(byte[] buffer, PixelFormat format)
+        {
+            if (format==PixelFormats.Bgra32)
+            {
+                for (int i=0;i<buffer.Length;i+=4)
+                    if (buffer[i+3]==0) buffer[i]=buffer[i+1]=buffer[i+2]=0;
+            }
+            else if (format==PixelFormats.Rgba64)
+            {
+                for (int i=0;i<buffer.Length;i+=8)
+                    if ((buffer[i+6]|buffer[i+7])==0)
+                        buffer[i]=buffer[i+1]=buffer[i+2]=buffer[i+3]=buffer[i+4]=buffer[i+5]=0;
+            }
         }
 
         // GIF uses sub-blocks for comments, XMP, application data and the actual
@@ -172,7 +199,7 @@ namespace CodexMarkdownReader.Rendering
             if (version != "GIF89a" && version != "GIF87a") throw new InvalidDataException();
             int width = BitConverter.ToUInt16(screen, 6), height = BitConverter.ToUInt16(screen, 8), frames = 0;
             long pixelsUsed = 0;
-            if (width == 0 || height == 0 || (long)width * height > ImageCache.MaxDecodePixels) throw new InvalidDataException();
+            if (width == 0 || height == 0 || width > 10000 || height > 10000 || (long)width * height > ImageCache.MaxDecodePixels) throw new InvalidDataException();
             writer.Write(screen);
             CopyPalette(reader, writer, screen[10]);
             bool hasFrame = false;

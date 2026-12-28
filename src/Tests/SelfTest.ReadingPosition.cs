@@ -53,7 +53,7 @@ namespace CodexMarkdownReader.Tests
                 window = new MainWindow(path, null, false, "section-9");
                 preview = LayoutReadingWindow(window);
                 double linked = PreviewScrolling.ViewTop(FindReadingHeading(preview.Document, "Section 9"));
-                Check("新窗口的显式章节链接优先于磁盘记录", Math.Abs(linked - 18) < 8);
+                Check("新窗口的显式章节链接优先于磁盘记录", Math.Abs(linked - 18 * preview.Zoom / 100.0) < 8);
 
                 ReadingPosition lost = new ReadingPosition { Heading = "renamed", SectionFraction = 0.2, DocumentFraction = 0.65 };
                 lost.Save(path);
@@ -78,14 +78,23 @@ namespace CodexMarkdownReader.Tests
                 ScrollViewer editorScroll = MainWindow.FindVisualChild<ScrollViewer>(editor);
                 editorScroll.ScrollToVerticalOffset(editorScroll.ScrollableHeight * 0.54);
                 LayoutReadingWindow(window);
-                int first = editor.GetFirstVisibleLineIndex();
+                // GetFirstVisibleLineIndex assumes the font's default line height. Use
+                // the topmost visible character and compare its physical location.
+                var visiblePoint = new Point(editor.Padding.Left + 2, editor.Padding.Top + 2);
+                int first = editor.GetCharacterIndexFromPoint(visiblePoint, true);
+                int oldLength = editor.Text.Length;
+                Rect firstRect = first < 0 ? Rect.Empty : editor.GetRectFromCharacterIndex(first);
                 window.LoadFileForTest(other);
                 ReadingPosition sourceMark = ReadingPosition.Load(sourcePath);
                 Check("源码模式记录当前章节", sourceMark != null && !String.IsNullOrEmpty(sourceMark.Heading));
                 File.WriteAllText(sourcePath, "# Extra\n\nA new paragraph.\n\n" + text, Encoding.UTF8);
                 window.LoadFileForTest(sourcePath);
                 LayoutReadingWindow(window);
-                Check("源码模式重开后定位到相同段落", Math.Abs(editor.GetFirstVisibleLineIndex() - first - 4) <= 1);
+                int expected = first + editor.Text.Length - oldLength;
+                Rect restored = expected < 0 ? Rect.Empty : editor.GetRectFromCharacterIndex(expected);
+                Check("源码模式重开后定位到相同段落", first > 0 && expected > first &&
+                    !firstRect.IsEmpty && !restored.IsEmpty && Math.Abs(firstRect.Top - restored.Top) <= 2 &&
+                    Math.Abs(firstRect.Left - restored.Left) <= 2);
             }
             finally
             {

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用说明与常见问题 / Help and FAQ
+    url: https://github.com/Nanamiwww/modu-markdown/blob/main/README.md
+    about: 下载、示例、快捷键和常见问题 / Downloads, samples and shortcuts.
+  - name: 安全反馈 / Security
+    url: https://github.com/Nanamiwww/modu-markdown/security/policy
+    about: 敏感细节请勿公开 / Report sensitive issues privately.

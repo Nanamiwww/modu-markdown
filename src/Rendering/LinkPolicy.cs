@@ -61,7 +61,7 @@ namespace CodexMarkdownReader.Rendering
         {
             ".exe", ".com", ".cmd", ".bat", ".ps1", ".psm1", ".psd1", ".ps1xml", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".wsc", ".ws",
             ".hta", ".scr", ".cpl", ".msi", ".msp", ".mst", ".lnk", ".url", ".scf", ".reg", ".pif", ".application", ".appref-ms",
-            ".iso", ".vhd", ".vhdx", ".jnlp", ".theme", ".themepack", ".deskthemepack",
+            ".img", ".appinstaller", ".msu", ".psc1", ".psc2", ".iso", ".vhd", ".vhdx", ".jnlp", ".theme", ".themepack", ".deskthemepack",
             ".gadget", ".msc", ".jar", ".py", ".pyw", ".pyc", ".pyo", ".pyz", ".pyzw", ".settingcontent-ms", ".library-ms", ".search-ms",
             ".searchconnector-ms", ".diagcab", ".appx", ".appxbundle", ".msix", ".msixbundle", ".inf", ".chm", ".hlp", ".sct", ".xll",
             ".iqy", ".slk", ".ade", ".adp", ".mde", ".mda", ".accde", ".vb", ".shb", ".shs", ".xbap", ".website", ".rdp", ".sys", ".dll", ".ocx"
@@ -106,7 +106,7 @@ namespace CodexMarkdownReader.Rendering
             try { extension = (System.IO.Path.GetExtension(path) ?? "").ToLowerInvariant(); }
             catch { return false; }
             return extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".gif" || extension == ".bmp" ||
-                   extension == ".webp" || extension == ".tif" || extension == ".tiff" || extension == ".ico" || extension == ".jxr" || extension == ".wdp";
+                   extension == ".webp" || extension == ".avif" || extension == ".tif" || extension == ".tiff" || extension == ".ico" || extension == ".jxr" || extension == ".wdp";
         }
 
         public static LinkTarget Resolve(string href, string baseDirectory)
@@ -166,7 +166,7 @@ namespace CodexMarkdownReader.Rendering
                         string path = System.IO.Path.GetFullPath(parsed.LocalPath);
                         // Encoded separators can still normalize to a network share; check the final path
                         // before any file-system call.
-                        if (IsDevicePath(path)) { target.Kind = LinkKind.Blocked; return target; }
+                        if (!IsOrdinaryPath(path)) { target.Kind = LinkKind.Blocked; return target; }
                         string fileFragment = parsed.Fragment.Length > 1 ? SafeUnescape(parsed.Fragment.Substring(1)) : null;
                         if (File.Exists(path) || Directory.Exists(path)) return ClassifyLocal(target, path, fileFragment);
                         target.Kind = LinkKind.Missing;
@@ -211,26 +211,52 @@ namespace CodexMarkdownReader.Rendering
             return String.IsNullOrWhiteSpace(path) || path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal);
         }
 
-        // Only follow ordinary local paths when resolving a document's resources.
+        // Use the same canonical path for checking and for the eventual operation.
+        // Deliberate selections made in the Open dialog have a separate policy.
+        private static readonly Regex Reserved = new Regex(
+            @"^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static bool LocalDrive(string root)
+        {
+            DriveType kind = new DriveInfo(root).DriveType;
+            return kind == DriveType.Fixed || kind == DriveType.Removable ||
+                kind == DriveType.Ram || kind == DriveType.CDRom;
+        }
+
         internal static bool IsOrdinaryPath(string path)
         {
-            if (IsDevicePath(path) || path.IndexOf('\u202e') >= 0) return false;
+            return CheckLocalPath(path, LocalDrive, File.GetAttributes);
+        }
+
+        internal static bool CheckLocalPath(string path, Func<string, bool> drive, Func<string, FileAttributes> attributes)
+        {
+            if (IsDevicePath(path) || path.Length < 3 || path[1] != ':' ||
+                !(path[0] >= 'a' && path[0] <= 'z' || path[0] >= 'A' && path[0] <= 'Z') ||
+                (path[2] != '\\' && path[2] != '/') || path.IndexOf(':', 2) >= 0) return false;
+            foreach (char c in path)
+                if (c < 32 || c >= '\u202a' && c <= '\u202e' || c >= '\u2066' && c <= '\u2069') return false;
             try
             {
-                string root = System.IO.Path.GetPathRoot(path);
-                if (root.Length != 3 || path.IndexOf(':', 2) >= 0) return false;
+                string full = Path.GetFullPath(path.Replace('/', '\\'));
+                string root = Path.GetPathRoot(full);
+                if (IsDevicePath(full) || root == null || root.Length != 3 || !drive(root)) return false;
+                string[] parts = full.Substring(root.Length).Split(new[]{'\\'}, StringSplitOptions.RemoveEmptyEntries);
+                foreach (string part in parts)
+                    if (Reserved.IsMatch(part) || part.EndsWith(" ", StringComparison.Ordinal) ||
+                        part.EndsWith(".", StringComparison.Ordinal)) return false;
                 string current = root;
-                foreach (string part in path.Substring(root.Length).Split('\\'))
+                for (int i = 0; i < parts.Length; i++)
                 {
-                    if (part.Length == 0) continue;
-                    if (Regex.IsMatch(part, @"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return false;
-                    current = System.IO.Path.Combine(current, part);
-                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return false;
+                    current = Path.Combine(current, parts[i]);
+                    FileAttributes flags;
+                    try { flags = attributes(current); }
+                    catch (FileNotFoundException) { return i == parts.Length - 1; }
+                    catch (DirectoryNotFoundException) { return false; }
+                    if ((flags & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0 ||
+                        (i < parts.Length - 1 && (flags & FileAttributes.Directory) == 0)) return false;
                 }
                 return true;
             }
-            catch (FileNotFoundException) { return true; }
-            catch (DirectoryNotFoundException) { return true; }
             catch (Exception) { return false; }
         }
 
@@ -288,11 +314,13 @@ namespace CodexMarkdownReader.Rendering
         {
             try
             {
-                DirectoryInfo current = new DirectoryInfo(directory);
+                if (!IsOrdinaryPath(directory)) return null;
+                DirectoryInfo current = new DirectoryInfo(Path.GetFullPath(directory));
                 int guard = 0;
                 while (current != null && guard++ < 40)
                 {
-                    if (Directory.Exists(System.IO.Path.Combine(current.FullName, ".git")) || File.Exists(System.IO.Path.Combine(current.FullName, ".git"))) return current.FullName;
+                    string metadata = Path.Combine(current.FullName, ".git");
+                    if (IsOrdinaryPath(metadata) && (Directory.Exists(metadata) || File.Exists(metadata))) return current.FullName;
                     current = current.Parent;
                 }
             }
@@ -326,9 +354,13 @@ namespace CodexMarkdownReader.Rendering
                 try
                 {
                     string path = System.IO.Path.GetFullPath(target.Path);
-                    if (IsDevicePath(path)) return false;
-                    if (Directory.Exists(path)) { shellTarget = path; return true; }
-                    if (!File.Exists(path) || ClassifyFile(path) == FileSafety.Blocked) return false;
+                    if (!IsOrdinaryPath(path)) return false;
+                    if (target.Kind==LinkKind.LocalDirectory)
+                    {
+                        if (!Directory.Exists(path)) return false;
+                    }
+                    else if (!File.Exists(path) || ClassifyFile(path)==FileSafety.Blocked ||
+                        ClassifyFile(path)>target.Safety || (target.Kind==LinkKind.MarkdownFile && !IsMarkdownPath(path))) return false;
                     shellTarget = path;
                     return true;
                 }

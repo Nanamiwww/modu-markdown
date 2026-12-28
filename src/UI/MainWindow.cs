@@ -49,7 +49,7 @@ namespace CodexMarkdownReader.UI
         private Button backButton, forwardButton, saveButton, maximizeButton;
         private Button fileNameButton;
         private TextBlock fileNameText, fileDirectoryText;
-        private Button moreButton;
+        private Button moreButton, visualButton;
         private Border dirtyDot;
         private RadioButton viewSourceButton, viewSplitButton, viewPreviewButton;
         private bool updatingViewButtons;
@@ -86,8 +86,10 @@ namespace CodexMarkdownReader.UI
         public MainWindow(string startupFile, DraftInfo recoveredDraft, bool primary)
             : this(startupFile, recoveredDraft, primary, null) { }
 
-        internal MainWindow(string startupFile, DraftInfo recoveredDraft, bool primary, string startupFragment)
+        internal MainWindow(string startupFile, DraftInfo recoveredDraft, bool primary, string startupFragment, MainWindow group = null)
         {
+            tabHost = group;
+            if (group == null) { tabs.Add(this); activeTab = this; }
             settings = ReaderApp.Settings;
             isPrimaryWindow = primary;
             try
@@ -155,19 +157,22 @@ namespace CodexMarkdownReader.UI
             Loaded += WindowLoaded;
             StateChanged += WindowStateChanged;
             SourceInitialized += delegate { ApplyNativeWindowFrame(); };
-            Activated += delegate { ReaderApp.RefreshSystemTheme(); CheckExternalChangeOnActivate(); };
-            Deactivated += delegate { HideDragOverlay(); };
-            PreviewKeyDown += WindowPreviewKeyDown;
-            PreviewMouseDown += WindowPreviewMouseDown;
-            PreviewMouseWheel += WindowPreviewMouseWheel;
-            AddHandler(DragDrop.PreviewDragEnterEvent, new DragEventHandler(WindowPreviewDragEnter), true);
-            AddHandler(DragDrop.PreviewDragOverEvent, new DragEventHandler(WindowPreviewDragOver), true);
-            AddHandler(DragDrop.PreviewDragLeaveEvent, new DragEventHandler(WindowPreviewDragLeave), true);
-            AddHandler(DragDrop.PreviewDropEvent, new DragEventHandler(WindowPreviewDrop), true);
+            Activated += delegate { ReaderApp.RefreshSystemTheme(); Host.activeTab.CheckExternalChangeOnActivate(); };
+            Deactivated += delegate { Host.activeTab.HideDragOverlay(); };
+            InstallSourceAssistance();
+            root.PreviewKeyDown += WindowPreviewKeyDown;
+            root.PreviewMouseDown += WindowPreviewMouseDown;
+            root.PreviewMouseWheel += WindowPreviewMouseWheel;
+            root.AddHandler(DragDrop.PreviewDragEnterEvent, new DragEventHandler(WindowPreviewDragEnter), true);
+            root.AddHandler(DragDrop.PreviewDragOverEvent, new DragEventHandler(WindowPreviewDragOver), true);
+            root.AddHandler(DragDrop.PreviewDragLeaveEvent, new DragEventHandler(WindowPreviewDragLeave), true);
+            root.AddHandler(DragDrop.PreviewDropEvent, new DragEventHandler(WindowPreviewDrop), true);
 
-            RestoreGeometry(primary);
+            ReviewInit();
+            if (group == null) RestoreGeometry(primary);
             LoadInitialDocument(startupFile, recoveredDraft, startupFragment);
             constructed = true;
+            if (group == null) RebuildTabs();
             }
             catch
             {
@@ -196,15 +201,24 @@ namespace CodexMarkdownReader.UI
             windowFrame.SetResourceReference(Border.BorderBrushProperty, "WindowBorder");
             windowFrame.SetResourceReference(Border.BackgroundProperty, "WindowBg");
             windowFrame.Child = root;
-            Content = windowFrame;
+            if (tabHost == null)
+            {
+                tabDeck = new Grid();
+                tabDeck.Children.Add(windowFrame);
+                Content = tabDeck;
+            }
 
             UIElement titleBar = BuildTitleBar();
             Grid.SetRow(titleBar, 0);
             root.Children.Add(titleBar);
 
             infoBar = BuildInfoBar();
-            Grid.SetRow(infoBar, 1);
-            root.Children.Add(infoBar);
+            var toolRows = new StackPanel();
+            tabBar = BuildTabBar();
+            toolRows.Children.Add(tabBar);
+            toolRows.Children.Add(infoBar);
+            Grid.SetRow(toolRows, 1);
+            root.Children.Add(toolRows);
 
             BuildContent();
             Grid.SetRow(contentGrid, 2);
@@ -214,6 +228,12 @@ namespace CodexMarkdownReader.UI
             Grid.SetRow(startPage, 2);
             Panel.SetZIndex(startPage, 50);
             root.Children.Add(startPage);
+            // Keyboard navigation must not reach an editor covered by the start page.
+            var contentStyle = new Style(typeof(Grid));
+            var home = new DataTrigger { Binding = new System.Windows.Data.Binding("Visibility") { Source = startPage }, Value = Visibility.Visible };
+            home.Setters.Add(new Setter(IsEnabledProperty, false));
+            contentStyle.Triggers.Add(home);
+            contentGrid.Style = contentStyle;
 
             UIElement status = BuildStatusBar();
             Grid.SetRow(status, 3);
@@ -223,6 +243,10 @@ namespace CodexMarkdownReader.UI
             Grid.SetRowSpan(dragOverlay, 4);
             Panel.SetZIndex(dragOverlay, 1000);
             root.Children.Add(dragOverlay);
+            root.SizeChanged += delegate(object sender, SizeChangedEventArgs e)
+            {
+                if (e.WidthChanged) ApplyShellWidth(e.NewSize.Width);
+            };
         }
 
         private Button MakeIconButton(string icon, string tooltip, string automationId, RoutedEventHandler click)
@@ -271,28 +295,17 @@ namespace CodexMarkdownReader.UI
             left.VerticalAlignment = VerticalAlignment.Center;
             left.Margin = new Thickness(10, 0, 0, 0);
 
-            Border mark = new Border();
-            mark.Width = 22; mark.Height = 22;
-            mark.CornerRadius = new CornerRadius(6);
+            var mark = BrandIcon.Create(24);
             mark.Margin = new Thickness(2, 0, 10, 0);
-            mark.SetResourceReference(Border.BackgroundProperty, "Accent");
-            TextBlock markText = new TextBlock();
-            markText.Text = "墨";
-            markText.FontSize = 12.5;
-            markText.FontWeight = FontWeights.SemiBold;
-            markText.HorizontalAlignment = HorizontalAlignment.Center;
-            markText.VerticalAlignment = VerticalAlignment.Center;
-            markText.SetResourceReference(TextBlock.ForegroundProperty, "AccentText");
-            mark.Child = markText;
             left.Children.Add(mark);
 
             sidebarToggle = new ToggleButton();
             sidebarToggle.SetResourceReference(StyleProperty, "ToggleIconButton");
             sidebarToggle.Content = Icons.Create(Icons.PanelLeft, 16);
-            sidebarToggle.ToolTip = "侧栏：大纲与最近文件（Ctrl+Shift+O）";
+            Hint(sidebarToggle, "侧栏：大纲、最近与资料库", "Ctrl+Shift+O");
             AutomationProperties.SetName(sidebarToggle, "显示或隐藏侧栏");
             AutomationProperties.SetAutomationId(sidebarToggle, "SidebarToggle");
-            sidebarToggle.Click += delegate { settings.SidebarVisible = sidebarToggle.IsChecked == true; ApplySidebarVisibility(); SharedSettingsChanged(); };
+            sidebarToggle.Click += delegate { ToggleSidebar(); };
             WindowChrome.SetIsHitTestVisibleInChrome(sidebarToggle, true);
             left.Children.Add(sidebarToggle);
 
@@ -301,8 +314,11 @@ namespace CodexMarkdownReader.UI
             left.Children.Add(backButton);
             left.Children.Add(forwardButton);
             left.Children.Add(VerticalRule());
-            left.Children.Add(MakeIconButton(Icons.Folder, "打开（Ctrl+O）", "OpenButton", delegate { OpenWithDialog(); }));
-            saveButton = MakeIconButton(Icons.Save, "保存（Ctrl+S）", "SaveButton", delegate { SaveDocument(false); });
+            var openButton = MakeIconButton(Icons.Folder, "打开", "OpenButton", delegate { OpenWithDialog(); });
+            Hint(openButton, "打开", "Ctrl+O");
+            left.Children.Add(openButton);
+            saveButton = MakeIconButton(Icons.Save, "保存", "SaveButton", delegate { SaveDocument(false); });
+            Hint(saveButton, "保存", "Ctrl+S");
             left.Children.Add(saveButton);
             Grid.SetColumn(left, 0);
             bar.Children.Add(left);
@@ -315,28 +331,31 @@ namespace CodexMarkdownReader.UI
             fileNameButton.SetResourceReference(StyleProperty, "GhostButton");
             fileNameButton.Height = 30;
             fileNameButton.Padding = new Thickness(8, 0, 6, 0);
-            StackPanel nameContent = new StackPanel();
-            nameContent.Orientation = Orientation.Horizontal;
+            // Reserve both indicators before measuring the file name. A horizontal
+            // StackPanel would give a long name infinite room and clip the menu.
+            DockPanel nameContent = new DockPanel();
             fileNameText = new TextBlock();
             fileNameText.FontSize = 13;
             fileNameText.FontWeight = FontWeights.SemiBold;
             fileNameText.VerticalAlignment = VerticalAlignment.Center;
             fileNameText.TextTrimming = TextTrimming.CharacterEllipsis;
             fileNameText.MaxWidth = 360;
-            nameContent.Children.Add(fileNameText);
             dirtyDot = new Border();
             dirtyDot.Width = 7; dirtyDot.Height = 7;
             dirtyDot.CornerRadius = new CornerRadius(4);
             dirtyDot.Margin = new Thickness(7, 1, 0, 0);
             dirtyDot.VerticalAlignment = VerticalAlignment.Center;
-            dirtyDot.SetResourceReference(Border.BackgroundProperty, "Accent");
+            dirtyDot.SetResourceReference(Border.BackgroundProperty, "Modified");
             dirtyDot.Visibility = Visibility.Collapsed;
             dirtyDot.ToolTip = "有未保存的更改";
-            nameContent.Children.Add(dirtyDot);
             FrameworkElement chevron = Icons.Create(Icons.ChevronDown, 12);
             chevron.Margin = new Thickness(6, 1, 0, 0);
             chevron.Opacity = 0.7;
+            DockPanel.SetDock(chevron, Dock.Right);
             nameContent.Children.Add(chevron);
+            DockPanel.SetDock(dirtyDot, Dock.Right);
+            nameContent.Children.Add(dirtyDot);
+            nameContent.Children.Add(fileNameText);
             fileNameButton.Content = nameContent;
             fileNameButton.ToolTip = "文件操作";
             AutomationProperties.SetName(fileNameButton, "文件操作");
@@ -362,9 +381,9 @@ namespace CodexMarkdownReader.UI
             segment.SetResourceReference(Border.BackgroundProperty, "Surface2");
             StackPanel segments = new StackPanel();
             segments.Orientation = Orientation.Horizontal;
-            viewSourceButton = MakeSegment(Icons.Source, "源码", "只显示 Markdown 源码（Ctrl+1）", "ViewSourceButton", ViewMode.Source);
-            viewSplitButton = MakeSegment(Icons.Split, "分栏", "源码与预览并排（Ctrl+2）", "ViewSplitButton", ViewMode.Split);
-            viewPreviewButton = MakeSegment(Icons.Preview, "预览", "只显示预览，适合阅读（Ctrl+3）", "ViewPreviewButton", ViewMode.Preview);
+            viewSourceButton = MakeSegment(Icons.Source, "源码", "只显示 Markdown 源码", "ViewSourceButton", ViewMode.Source);
+            viewSplitButton = MakeSegment(Icons.Split, "分栏", "源码与预览并排", "ViewSplitButton", ViewMode.Split);
+            viewPreviewButton = MakeSegment(Icons.Preview, "预览", "只显示预览，适合阅读", "ViewPreviewButton", ViewMode.Preview);
             segments.Children.Add(viewSourceButton);
             segments.Children.Add(viewSplitButton);
             segments.Children.Add(viewPreviewButton);
@@ -376,7 +395,12 @@ namespace CodexMarkdownReader.UI
             right.Orientation = Orientation.Horizontal;
             right.VerticalAlignment = VerticalAlignment.Center;
             right.Margin = new Thickness(8, 0, 6, 0);
-            right.Children.Add(MakeIconButton(Icons.Search, "查找（Ctrl+F）", "FindButton", delegate { OpenFindBar(); }));
+            visualButton = MakeIconButton("M3,10 L10.4,2.6 Q11.1,1.9 11.9,2.6 L13.4,4.1 Q14.1,4.9 13.4,5.6 L6,13 2.2,13.8 Z M9.4,3.6 L12.4,6.6", "可视编辑", "VisualEditorButton", delegate { ShowVisualEditor(); });
+            Hint(visualButton, "可视编辑", "Ctrl+4");
+            right.Children.Add(visualButton);
+            var search = MakeIconButton(Icons.Search, "查找", "FindButton", delegate { OpenFindBar(); });
+            Hint(search, "查找", "Ctrl+F");
+            right.Children.Add(search);
             Button more = moreButton = MakeIconButton(Icons.More, "更多（F10）", "MoreButton", null);
             more.Click += delegate { ShowMainMenu(more); };
             right.Children.Add(more);
@@ -387,11 +411,11 @@ namespace CodexMarkdownReader.UI
             caption.Orientation = Orientation.Horizontal;
             caption.VerticalAlignment = VerticalAlignment.Top;
             Button minimize = MakeCaptionButton(Icons.CaptionMinimize, "最小化", "MinimizeButton", false);
-            minimize.Click += delegate { SystemCommands.MinimizeWindow(this); };
+            minimize.Click += delegate { SystemCommands.MinimizeWindow(Host); };
             maximizeButton = MakeCaptionButton(Icons.CaptionMaximize, "最大化", "MaximizeRestoreButton", false);
             maximizeButton.Click += delegate { ToggleMaximize(); };
             Button close = MakeCaptionButton(Icons.CaptionClose, "关闭", "CloseButton", true);
-            close.Click += delegate { SystemCommands.CloseWindow(this); };
+            close.Click += delegate { SystemCommands.CloseWindow(Host); };
             caption.Children.Add(minimize);
             caption.Children.Add(maximizeButton);
             caption.Children.Add(close);
@@ -407,14 +431,16 @@ namespace CodexMarkdownReader.UI
             button.SetResourceReference(StyleProperty, "SegmentButton");
             StackPanel content = new StackPanel();
             content.Orientation = Orientation.Horizontal;
-            content.Children.Add(Icons.Create(icon, 14));
+            FrameworkElement symbol = Icons.Create(icon, 14);
+            symbol.Margin = new Thickness(0, 0, 6, 0);
+            content.Children.Add(symbol);
+            viewSymbols.Add(symbol);
             TextBlock text = new TextBlock();
             text.Text = label;
-            text.Margin = new Thickness(6, 0, 0, 0);
             text.VerticalAlignment = VerticalAlignment.Center;
             content.Children.Add(text);
             button.Content = content;
-            button.ToolTip = tooltip;
+            Hint(button, tooltip, mode == ViewMode.Source ? "Ctrl+1" : mode == ViewMode.Split ? "Ctrl+2" : "Ctrl+3");
             AutomationProperties.SetName(button, label);
             AutomationProperties.SetAutomationId(button, automationId);
             button.Checked += delegate { if (!updatingViewButtons) SetViewMode(mode); };
@@ -426,6 +452,7 @@ namespace CodexMarkdownReader.UI
         {
             Button button = new Button();
             button.SetResourceReference(StyleProperty, close ? "CaptionCloseButton" : "CaptionButton");
+            windowControls.Add(button);
             button.Height = TitleBarHeight - 1;
             button.Content = Icons.CreateCaption(glyph);
             button.ToolTip = label;
@@ -506,10 +533,6 @@ namespace CodexMarkdownReader.UI
                 ApplySidebarVisibility();
                 SharedSettingsChanged();
                 e.Handled = true;
-            };
-            SizeChanged += delegate
-            {
-                if (settings.SidebarVisible && sidebarColumn != null) sidebarColumn.Width = new GridLength(Math.Min(settings.SidebarWidth, SidebarLimit()));
             };
             Panel.SetZIndex(sidebarResizer, 5);
             sidebarResizer.DragDelta += delegate(object sender, DragDeltaEventArgs e)
@@ -624,11 +647,13 @@ namespace CodexMarkdownReader.UI
             tabs.Margin = new Thickness(10, 10, 10, 6);
             tabs.SetResourceReference(Border.BackgroundProperty, "Surface2");
             UniformGrid tabGrid = new UniformGrid();
-            tabGrid.Columns = 2;
+            tabGrid.Columns = 3;
             outlineTab = MakeSidebarTab(Icons.Outline, "大纲", SidebarTab.Outline);
             recentTab = MakeSidebarTab(Icons.Clock, "最近", SidebarTab.Recent);
             tabGrid.Children.Add(outlineTab);
             tabGrid.Children.Add(recentTab);
+            libraryTab = MakeSidebarTab(Icons.Folder, "资料库", SidebarTab.Library);
+            tabGrid.Children.Add(libraryTab);
             tabs.Child = tabGrid;
             grid.Children.Add(tabs);
 
@@ -669,7 +694,8 @@ namespace CodexMarkdownReader.UI
             clear.Click += delegate
             {
                 if (settings.RecentFiles.Count == 0) return;
-                if (ThemedDialog.Show(this, "清空最近文件列表？", "只会清空列表，不会删除任何文件。", DialogIcon.Question, new string[] { "清空", "取消" }, 1, 1) != 0) return;
+                if (ThemedDialog.Show(Host, "清空最近文件列表？", "只会清空列表，不会删除任何文件。", DialogIcon.Question, new string[] { "清空", "取消" }, 1, 1) != 0) return;
+                settings.SessionTabs = "";
                 settings.ClearRecent();
                 settings.Save();
                 ReaderApp.NotifyRecentChanged();
@@ -678,6 +704,9 @@ namespace CodexMarkdownReader.UI
             recentPage.Children.Add(clear);
             Grid.SetRow(recentPage, 1);
             grid.Children.Add(recentPage);
+            libraryPane = BuildLibraryPane();
+            Grid.SetRow(libraryPane, 1);
+            grid.Children.Add(libraryPane);
 
             panel.Child = grid;
             return panel;
@@ -690,10 +719,10 @@ namespace CodexMarkdownReader.UI
             button.SetResourceReference(StyleProperty, "SegmentButton");
             StackPanel content = new StackPanel();
             content.Orientation = Orientation.Horizontal;
-            content.Children.Add(Icons.Create(icon, 13));
+            button.Padding = new Thickness(2, 0, 2, 0);
             TextBlock text = new TextBlock();
             text.Text = label;
-            text.Margin = new Thickness(6, 0, 0, 0);
+            text.Margin = new Thickness(0);
             text.VerticalAlignment = VerticalAlignment.Center;
             content.Children.Add(text);
             button.Content = content;
@@ -714,90 +743,6 @@ namespace CodexMarkdownReader.UI
             block.SetResourceReference(TextBlock.ForegroundProperty, "Faint");
             block.Visibility = Visibility.Collapsed;
             return block;
-        }
-
-        private Border BuildStartPage()
-        {
-            Border page = new Border();
-            page.SetResourceReference(Border.BackgroundProperty, "PreviewBg");
-            page.Visibility = Visibility.Collapsed;
-            page.AllowDrop = true;
-            ScrollViewer scroller = new ScrollViewer();
-            scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-            scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
-            StackPanel stack = new StackPanel();
-            stack.MaxWidth = 520;
-            stack.Margin = new Thickness(32, 48, 32, 48);
-            stack.VerticalAlignment = VerticalAlignment.Center;
-            stack.HorizontalAlignment = HorizontalAlignment.Center;
-
-            Border mark = new Border();
-            mark.Width = 52; mark.Height = 52;
-            mark.CornerRadius = new CornerRadius(14);
-            mark.HorizontalAlignment = HorizontalAlignment.Left;
-            mark.SetResourceReference(Border.BackgroundProperty, "Accent");
-            TextBlock markText = new TextBlock();
-            markText.Text = "墨";
-            markText.FontSize = 26;
-            markText.FontWeight = FontWeights.SemiBold;
-            markText.HorizontalAlignment = HorizontalAlignment.Center;
-            markText.VerticalAlignment = VerticalAlignment.Center;
-            markText.SetResourceReference(TextBlock.ForegroundProperty, "AccentText");
-            mark.Child = markText;
-            stack.Children.Add(mark);
-
-            TextBlock heading = new TextBlock();
-            heading.Text = "墨读 Markdown";
-            heading.FontSize = 24;
-            heading.FontWeight = FontWeights.SemiBold;
-            heading.Margin = new Thickness(0, 18, 0, 6);
-            stack.Children.Add(heading);
-            TextBlock subtitle = new TextBlock();
-            subtitle.Text = "离线、安全、为中文排版优化的 Markdown 阅读器";
-            subtitle.FontSize = 14;
-            subtitle.TextWrapping = TextWrapping.Wrap;
-            subtitle.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-            stack.Children.Add(subtitle);
-
-            StackPanel actions = new StackPanel();
-            actions.Orientation = Orientation.Horizontal;
-            actions.Margin = new Thickness(0, 24, 0, 0);
-            Button open = new Button();
-            open.SetResourceReference(StyleProperty, "PrimaryButton");
-            open.Content = "打开文件…";
-            open.Height = 36;
-            open.Click += delegate { OpenWithDialog(); };
-            actions.Children.Add(open);
-            Button create = new Button();
-            create.SetResourceReference(StyleProperty, "TextButton");
-            create.Content = "新建文档";
-            create.Height = 36;
-            create.Margin = new Thickness(10, 0, 0, 0);
-            create.Click += delegate { NewDocument(); };
-            actions.Children.Add(create);
-            stack.Children.Add(actions);
-
-            TextBlock recentHeader = new TextBlock();
-            recentHeader.Text = "最近打开";
-            recentHeader.FontSize = 12;
-            recentHeader.FontWeight = FontWeights.SemiBold;
-            recentHeader.Margin = new Thickness(0, 34, 0, 8);
-            recentHeader.SetResourceReference(TextBlock.ForegroundProperty, "Faint");
-            stack.Children.Add(recentHeader);
-            startRecentList = new StackPanel();
-            stack.Children.Add(startRecentList);
-
-            TextBlock hint = new TextBlock();
-            hint.Text = "也可以把 .md 文件拖到窗口任意位置　·　Ctrl+O 打开　·　Ctrl+N 新建";
-            hint.FontSize = 12;
-            hint.TextWrapping = TextWrapping.Wrap;
-            hint.Margin = new Thickness(0, 28, 0, 0);
-            hint.SetResourceReference(TextBlock.ForegroundProperty, "Faint");
-            stack.Children.Add(hint);
-
-            scroller.Content = stack;
-            page.Child = scroller;
-            return page;
         }
 
         private UIElement BuildStatusBar()
@@ -872,19 +817,8 @@ namespace CodexMarkdownReader.UI
             StackPanel content = new StackPanel();
             content.HorizontalAlignment = HorizontalAlignment.Center;
             content.VerticalAlignment = VerticalAlignment.Center;
-            Border badge = new Border();
-            badge.Width = 58; badge.Height = 58;
-            badge.CornerRadius = new CornerRadius(16);
+            var badge = BrandIcon.Create(58);
             badge.Margin = new Thickness(0, 0, 0, 18);
-            badge.SetResourceReference(Border.BackgroundProperty, "Accent");
-            TextBlock badgeText = new TextBlock();
-            badgeText.Text = "MD";
-            badgeText.FontSize = 16;
-            badgeText.FontWeight = FontWeights.SemiBold;
-            badgeText.HorizontalAlignment = HorizontalAlignment.Center;
-            badgeText.VerticalAlignment = VerticalAlignment.Center;
-            badgeText.SetResourceReference(TextBlock.ForegroundProperty, "AccentText");
-            badge.Child = badgeText;
             content.Children.Add(badge);
             TextBlock title = new TextBlock();
             title.Text = "释放以打开 Markdown";
@@ -908,7 +842,7 @@ namespace CodexMarkdownReader.UI
         {
             ApplyNativeWindowFrame();
             UpdateSplitterVisualState();
-            if (preview != null && source != null && IsInitializedForRender) RenderNow(true);
+            if (preview != null && source != null && IsInitializedForRender) RefreshReadingStyle();
         }
 
         private bool IsInitializedForRender { get { return lastMarkdownText != null; } }
@@ -925,14 +859,26 @@ namespace CodexMarkdownReader.UI
 
         private void ToggleMaximize()
         {
-            if (WindowState == WindowState.Maximized) SystemCommands.RestoreWindow(this);
-            else SystemCommands.MaximizeWindow(this);
+            if (immersive) return;
+            if (Host.WindowState == WindowState.Maximized) SystemCommands.RestoreWindow(Host);
+            else SystemCommands.MaximizeWindow(Host);
         }
 
         private void WindowStateChanged(object sender, EventArgs e)
         {
-            if (WindowState != WindowState.Minimized) DeferPreviewReflow();
-            bool maximized = WindowState == WindowState.Maximized;
+            if (Host.WindowState != WindowState.Minimized) Host.activeTab.DeferPreviewReflow();
+            foreach (var page in tabs) page.UpdateTabFrame();
+        }
+
+        private void UpdateTabFrame()
+        {
+            maximizeButton.Visibility = immersive ? Visibility.Collapsed : Visibility.Visible;
+            if (immersive)
+            {
+                windowFrame.BorderThickness = windowFrame.Margin = new Thickness();
+                return;
+            }
+            bool maximized = Host.WindowState == WindowState.Maximized;
             maximizeButton.Content = Icons.CreateCaption(maximized ? Icons.CaptionRestore : Icons.CaptionMaximize);
             maximizeButton.ToolTip = maximized ? "还原" : "最大化";
             AutomationProperties.SetName(maximizeButton, maximized ? "还原窗口" : "最大化窗口");
@@ -945,23 +891,41 @@ namespace CodexMarkdownReader.UI
 
         private void RestoreGeometry(bool primary)
         {
-            if (primary && !Double.IsNaN(settings.Left) && !Double.IsNaN(settings.Top))
+            if (primary)
             {
-                Rect area = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop, SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
-                Rect wanted = new Rect(settings.Left, settings.Top, settings.Width, settings.Height);
-                Rect visible = Rect.Intersect(area, new Rect(wanted.X, wanted.Y, wanted.Width, TitleBarHeight));
-                if (!visible.IsEmpty && visible.Width >= 180 && visible.Height >= 24)
+                // The bounding rectangle of all displays may contain gaps with no display.
+                Rect work = SystemParameters.WorkArea;
+                bool restored = false;
+                if (!Double.IsNaN(settings.Left) && !Double.IsNaN(settings.Top) &&
+                    !Double.IsInfinity(settings.Left) && !Double.IsInfinity(settings.Top))
                 {
-                    Left = settings.Left;
-                    Top = settings.Top;
-                    WindowStartupLocation = WindowStartupLocation.Manual;
+                    Rect title = new Rect(settings.Left, settings.Top, Width, TitleBarHeight);
+                    var dpi = VisualTreeHelper.GetDpi(this);
+                    foreach (var screen in System.Windows.Forms.Screen.AllScreens)
+                    {
+                        var bounds = screen.WorkingArea;
+                        Rect area = new Rect(bounds.X / dpi.DpiScaleX, bounds.Y / dpi.DpiScaleY,
+                            bounds.Width / dpi.DpiScaleX, bounds.Height / dpi.DpiScaleY);
+                        Rect visible = Rect.Intersect(area, title);
+                        if (visible.IsEmpty || visible.Width < 180 || visible.Height < 24) continue;
+                        work = area;
+                        restored = true;
+                        break;
+                    }
                 }
+                FitWindowToWorkArea(work);
+                Left = restored ? Math.Max(work.Left, Math.Min(settings.Left, work.Right - Width)) : work.Left + (work.Width - Width) / 2;
+                Top = restored ? Math.Max(work.Top, Math.Min(settings.Top, work.Bottom - Height)) : work.Top + (work.Height - Height) / 2;
+                WindowStartupLocation = WindowStartupLocation.Manual;
             }
-            else if (!primary)
+            else
             {
                 // Cascade additional windows so they do not cover each other exactly.
                 WindowStartupLocation = WindowStartupLocation.Manual;
                 Rect work = SystemParameters.WorkArea;
+                foreach (var view in ReaderApp.MainWindows)
+                    if (view.IsActive && view.tabHost == null) { work = DesktopLayout.WorkArea(view); break; }
+                FitWindowToWorkArea(work);
                 int offset = 28 * (1 + CountMainWindows() % 6);
                 Left = Math.Max(work.Left, Math.Min(work.Right - Width, work.Left + (work.Width - Width) / 2 + offset));
                 Top = Math.Max(work.Top, Math.Min(work.Bottom - Height, work.Top + (work.Height - Height) / 2 + offset));
@@ -969,10 +933,18 @@ namespace CodexMarkdownReader.UI
             if (primary && settings.Maximized) WindowState = WindowState.Maximized;
         }
 
+        private void FitWindowToWorkArea(Rect work)
+        {
+            MinWidth = Math.Min(MinWidth, work.Width);
+            MinHeight = Math.Min(MinHeight, work.Height);
+            Width = Math.Min(Width, work.Width);
+            Height = Math.Min(Height, work.Height);
+        }
+
         private static int CountMainWindows()
         {
             int count = 0;
-            foreach (MainWindow window in ReaderApp.MainWindows) count++;
+            foreach (MainWindow window in ReaderApp.MainWindows) if (window.tabHost == null) count++;
             return count;
         }
     }

@@ -162,7 +162,7 @@ namespace CodexMarkdownReader.UI
             if (!String.IsNullOrEmpty(detail))
             {
                 TextBox detailBox = new TextBox();
-                detailBox.MaxHeight = Math.Min(240, SystemParameters.WorkArea.Height / 3);
+                detailBox.MaxHeight = Math.Min(240, DesktopLayout.WorkArea(Owner).Height / 3);
                 detailBox.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
                 detailBox.Text = detail;
                 detailBox.IsReadOnly = true;
@@ -207,7 +207,8 @@ namespace CodexMarkdownReader.UI
             Loaded += delegate { if (defaultButton != null) defaultButton.Focus(); };
             PreviewKeyDown += delegate(object sender, KeyEventArgs e)
             {
-                Key key = e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key;
+                if (e.Key == Key.ImeProcessed) return;
+                Key key = MainWindow.RealKey(e);
                 if (key == Key.Escape) { result = this.cancelIndex; Close(); e.Handled = true; }
             };
         }

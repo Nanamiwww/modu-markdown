@@ -51,7 +51,6 @@ namespace CodexMarkdownReader.UI
             <Trigger Property='IsMouseOver' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource Hover}'/>
               <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
-              <Setter Property='Foreground' Value='{DynamicResource Text}'/>
             </Trigger>
             <Trigger Property='IsPressed' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource Pressed}'/>
@@ -82,12 +81,10 @@ namespace CodexMarkdownReader.UI
             <Trigger Property='IsMouseOver' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource Hover}'/>
               <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
-              <Setter Property='Foreground' Value='{DynamicResource Text}'/>
             </Trigger>
             <Trigger Property='IsChecked' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource AccentSoft}'/>
-              <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
-              <Setter Property='Foreground' Value='{DynamicResource Accent}'/>
+              <Setter Property='Foreground' Value='{DynamicResource ActiveText}'/>
             </Trigger>
             <Trigger Property='IsEnabled' Value='False'>
               <Setter Property='Opacity' Value='0.35'/>
@@ -141,7 +138,7 @@ namespace CodexMarkdownReader.UI
       <Setter.Value>
         <ControlTemplate TargetType='Button'>
           <Border x:Name='bg' Background='{TemplateBinding Background}' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='1' CornerRadius='6' SnapsToDevicePixels='True'>
-            <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center' Margin='{TemplateBinding Padding}' RecognizesAccessKey='True'/>
+            <ContentPresenter HorizontalAlignment='{TemplateBinding HorizontalContentAlignment}' VerticalAlignment='Center' Margin='{TemplateBinding Padding}' RecognizesAccessKey='True'/>
           </Border>
           <ControlTemplate.Triggers>
             <Trigger Property='IsMouseOver' Value='True'>
@@ -184,7 +181,6 @@ namespace CodexMarkdownReader.UI
             <Trigger Property='IsMouseOver' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource Hover}'/>
               <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
-              <Setter Property='Foreground' Value='{DynamicResource Text}'/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -280,7 +276,7 @@ namespace CodexMarkdownReader.UI
             <Trigger Property='IsChecked' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource SegmentSelected}'/>
               <Setter TargetName='bg' Property='BorderBrush' Value='{DynamicResource Border}'/>
-              <Setter Property='Foreground' Value='{DynamicResource Text}'/>
+              <Setter Property='Foreground' Value='{DynamicResource Accent}'/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -305,7 +301,9 @@ namespace CodexMarkdownReader.UI
             <Border.Effect>
               <DropShadowEffect BlurRadius='16' ShadowDepth='3' Direction='270' Opacity='0.22'/>
             </Border.Effect>
-            <StackPanel IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Cycle' MinWidth='200'/>
+            <ScrollViewer Focusable='False' VerticalScrollBarVisibility='Auto' HorizontalScrollBarVisibility='Disabled'>
+              <StackPanel IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Cycle' MinWidth='200'/>
+            </ScrollViewer>
           </Border>
         </ControlTemplate>
       </Setter.Value>
@@ -349,7 +347,9 @@ namespace CodexMarkdownReader.UI
                   <Border.Effect>
                     <DropShadowEffect BlurRadius='16' ShadowDepth='3' Direction='270' Opacity='0.22'/>
                   </Border.Effect>
-                  <StackPanel IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Cycle' Grid.IsSharedSizeScope='True' MinWidth='180'/>
+                  <ScrollViewer Focusable='False' VerticalScrollBarVisibility='Auto' HorizontalScrollBarVisibility='Disabled'>
+                    <StackPanel IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Cycle' Grid.IsSharedSizeScope='True' MinWidth='180'/>
+                  </ScrollViewer>
                 </Border>
               </Popup>
             </Grid>
@@ -521,6 +521,73 @@ namespace CodexMarkdownReader.UI
     </Setter>
   </Style>
 
+  <!-- Personalization: keyboard-accessible native ComboBox with a themed popup. -->
+  <Style x:Key='ChoiceItem' TargetType='ComboBoxItem'>
+    <Setter Property='Foreground' Value='{DynamicResource Text}'/>
+    <Setter Property='Template'>
+      <Setter.Value>
+        <ControlTemplate TargetType='ComboBoxItem'>
+          <Border x:Name='bg' CornerRadius='4' Padding='8,5' Background='Transparent'>
+            <ContentPresenter/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property='IsSelected' Value='True'>
+              <Setter TargetName='bg' Property='Background' Value='{DynamicResource AccentSoft}'/>
+              <Setter Property='Foreground' Value='{DynamicResource ActiveText}'/>
+            </Trigger>
+            <Trigger Property='IsHighlighted' Value='True'>
+              <Setter TargetName='bg' Property='Background' Value='{DynamicResource Hover}'/>
+              <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key='ChoiceBox' TargetType='ComboBox'>
+    <Setter Property='Height' Value='32'/>
+    <Setter Property='Foreground' Value='{DynamicResource Text}'/>
+    <Setter Property='ItemContainerStyle' Value='{StaticResource ChoiceItem}'/>
+    <Setter Property='FocusVisualStyle' Value='{StaticResource FocusRing}'/>
+    <Setter Property='Template'>
+      <Setter.Value>
+        <ControlTemplate TargetType='ComboBox'>
+          <Grid>
+            <ToggleButton Focusable='False' ClickMode='Press'
+                          IsChecked='{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}'>
+              <ToggleButton.Template>
+                <ControlTemplate TargetType='ToggleButton'>
+                  <Border x:Name='bg' CornerRadius='5' BorderThickness='1' Background='{DynamicResource Surface}'
+                          BorderBrush='{DynamicResource BorderStrong}'>
+                    <Path Data='M0,0 L4,4 L8,0' Margin='0,0,10,0' Stroke='{DynamicResource Muted}'
+                          StrokeThickness='1.3' HorizontalAlignment='Right' VerticalAlignment='Center'/>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property='IsMouseOver' Value='True'>
+                      <Setter TargetName='bg' Property='BorderBrush' Value='{DynamicResource Accent}'/>
+                    </Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </ToggleButton.Template>
+            </ToggleButton>
+            <TextBlock Text='{TemplateBinding Text}' TextTrimming='CharacterEllipsis' Margin='9,0,28,0'
+                       IsHitTestVisible='False' VerticalAlignment='Center'/>
+            <Popup x:Name='PART_Popup' IsOpen='{TemplateBinding IsDropDownOpen}' Placement='Bottom'
+                   AllowsTransparency='True' Focusable='False'>
+              <Border BorderBrush='{DynamicResource BorderStrong}' Background='{DynamicResource MenuBg}'
+                      BorderThickness='1' CornerRadius='5' Padding='3' MaxHeight='288'
+                      MinWidth='{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}'>
+                <ScrollViewer Focusable='False' VerticalScrollBarVisibility='Auto' HorizontalScrollBarVisibility='Disabled'>
+                  <ItemsPresenter KeyboardNavigation.DirectionalNavigation='Contained'/>
+                </ScrollViewer>
+              </Border>
+            </Popup>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
   <!-- Text inputs -->
   <Style x:Key='InputBox' TargetType='TextBox'>
     <Setter Property='Foreground' Value='{DynamicResource Text}'/>
@@ -578,12 +645,10 @@ namespace CodexMarkdownReader.UI
             <Trigger Property='IsMouseOver' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource Hover}'/>
               <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
-              <Setter Property='Foreground' Value='{DynamicResource Text}'/>
             </Trigger>
             <Trigger Property='IsSelected' Value='True'>
               <Setter TargetName='bg' Property='Background' Value='{DynamicResource AccentSoft}'/>
-              <Setter Property='Foreground' Value='{DynamicResource HoverText}'/>
-              <Setter Property='Foreground' Value='{DynamicResource Text}'/>
+              <Setter Property='Foreground' Value='{DynamicResource ActiveText}'/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>

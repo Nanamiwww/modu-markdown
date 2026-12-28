@@ -99,6 +99,34 @@ namespace CodexMarkdownReader.Tests
                 Group("2.3 文件与科研排版", delegate { Content230(temp); });
                 Group("2.3 编辑、导航与隐私", delegate { Editor230(temp); });
                 Group("2.3.1 默认应用提醒与窗口切换", delegate { Window231(temp); });
+                Group("3.0 标签、阅读、输出与性能", delegate { Shell300Checks(temp); });
+                Group("3.0 科研", delegate { Science300Checks(temp); });
+                Group("3.0 资料库", delegate { Library300Checks(temp); });
+                Group("3.0 审阅", delegate { Review300Checks(temp); });
+                Group("RC2 资源、编辑和导出", delegate { Rc2Core(temp); });
+                Group("RC2 阅读和会话", delegate { Rc2Workspace(temp); });
+                Group("RC2 科研与分享", delegate { Rc2Science(temp); });
+                Group("RC2 资料库、批注和图表", delegate { Rc2Library(temp); });
+                Group("3.1 备份、恢复与保存保护",delegate { History310(temp); });
+                Group("3.1 并排阅读与图片",delegate { Parallel310(temp); });
+                Group("3.1 公式与 Office",delegate { Office310(temp); });
+                Group("3.1 文献与引用",delegate { References310(temp); });
+                Group("3.1 标记面板与汇总",delegate { Annotations310(temp); });
+                Group("3.1 发布保护与隐私",delegate { Publishing310(temp); });
+                Group("3.1 图表与数据",delegate { Tables310(temp); });
+                Group("3.2 多行增量更新", delegate { Patch312(temp); });
+                Group("3.2 后台搜索与高亮", delegate { Find312(temp); });
+                Group("3.2 Office 交换", delegate { Office312(temp); });
+                Group("3.2 历史比较和快照", delegate { History312(temp); });
+                Group("3.2 源码编辑辅助", delegate { SourceAssist320(temp); });
+                Group("3.2 窗口和个性化", delegate { Shell312(temp); });
+                Group("3.2 表格交换", delegate { Tables312(temp); });
+                Group("3.2 资料库检索与关系图", delegate { Library320(temp); });
+                Group("3.2 批量导出与合并", delegate { Batch320(temp); });
+                Group("3.2 文献库关联", delegate { References312(temp); });
+                Group("3.2 可视编辑和分段预览", delegate { Visual320(temp); });
+                Group("3.2 检查更新与升级保护", delegate { Upgrade320(temp); });
+                Group("3.0 长文性能与正确性", delegate { LongDocument300(temp); });
             }
             finally
             {

@@ -9,7 +9,7 @@ using CodexMarkdownReader.UI;
 namespace CodexMarkdownReader.Core
 {
     public enum ViewMode { Split, Source, Preview }
-    public enum SidebarTab { Outline, Recent }
+    public enum SidebarTab { Outline, Recent, Library }
 
     /// <summary>Per-user settings stored as a small UTF-8 key=value file. Unknown keys are ignored.</summary>
     public sealed class AppSettings
@@ -34,13 +34,28 @@ namespace CodexMarkdownReader.Core
         public bool OpenLastFileOnStartup = true;
         public int Zoom = 100;
         public int ReadingWidth = 860;
+        public bool ReopenTabs = true;
+        public int ReadingTypeface, PageInset = 40, Leading = 170, ParagraphGap = 14;
+        internal string AccentColor = "", ReadingFamily = "", SourceFamily = "", ShortcutBindings = "";
+        internal double ReadingFontSize = 15.5, SourceFontSize = 14;
+        private ShortcutSet shortcuts;
+        internal ShortcutSet Shortcuts
+        {
+            get
+            {
+                if (shortcuts == null || shortcuts.Original != ShortcutBindings) shortcuts = new ShortcutSet(ShortcutBindings);
+                return shortcuts;
+            }
+        }
+        public string SessionTabs = "";
+        internal int HistoryEpoch;
         public string LastFile = "";
         public string LastDirectory = "";
         private List<string> recentFiles = new List<string>();
         public IList<string> RecentFiles { get { return recentFiles.AsReadOnly(); } }
         private readonly List<Action<List<string>>> recentEdits = new List<Action<List<string>>>();
         private HashSet<string> originalPreferences;
-        private bool lastDocumentSelected;
+        private bool lastDocumentSelected, clearSessionRequested;
 
         public AppSettings()
         {
@@ -60,11 +75,13 @@ namespace CodexMarkdownReader.Core
             if (ephemeral) return;
             if (String.IsNullOrWhiteSpace(directory) && (portable || File.Exists(Path.Combine(home, "portable.flag"))))
                 directory = Path.Combine(home, "data");
-            if (String.IsNullOrWhiteSpace(directory)) return;
-            ProfileDirectory = Path.GetFullPath(directory);
-            Directory.CreateDirectory(ProfileDirectory);
-            string probe = Path.Combine(ProfileDirectory, Guid.NewGuid().ToString("N") + ".tmp");
+            if (String.IsNullOrWhiteSpace(directory))
+                directory=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CodexMarkdownReader");
+            string target = Path.GetFullPath(directory);
+            Directory.CreateDirectory(target);
+            string probe = Path.Combine(target, Guid.NewGuid().ToString("N") + ".tmp");
             using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
+            ProfileDirectory = target;
         }
         public static string DataDirectory { get { return TestDataDirectory ?? ProfileDirectory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexMarkdownReader"); } }
         public static string SettingsPath { get { return Path.Combine(DataDirectory, "settings.ini"); } }
@@ -130,6 +147,18 @@ namespace CodexMarkdownReader.Core
                     case "OpenLastFileOnStartup": if (Boolean.TryParse(raw, out flag)) OpenLastFileOnStartup = flag; break;
                     case "Zoom": if (Int32.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out integer)) Zoom = integer; break;
                     case "ReadingWidth": if (Int32.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out integer)) ReadingWidth = integer; break;
+                    case "SessionTabs": SessionTabs = Decode(raw); break;
+                    case "ReopenTabs": if (Boolean.TryParse(raw, out flag)) ReopenTabs = flag; break;
+                    case "ReadingTypeface": if (Int32.TryParse(raw, out integer)) ReadingTypeface = Math.Max(0, Math.Min(3, integer)); break;
+                    case "AccentColor": AccentColor = raw.Length <= 7 ? raw : ""; break;
+                    case "ReadingFamily": ReadingFamily = raw.Length <= 512 ? Decode(raw) : ""; break;
+                    case "SourceFamily": SourceFamily = raw.Length <= 512 ? Decode(raw) : ""; break;
+                    case "ReadingFontSize": if (TryDouble(raw, out number)) ReadingFontSize = Clamp(number, 12, 32, 15.5); break;
+                    case "SourceFontSize": if (TryDouble(raw, out number)) SourceFontSize = Clamp(number, 10, 28, 14); break;
+                    case "ShortcutBindings": ShortcutBindings = raw.Length <= 4096 ? Decode(raw) : ""; break;
+                    case "PageInset": if (Int32.TryParse(raw, out integer)) PageInset = Math.Max(8, Math.Min(90, integer)); break;
+                    case "Leading": if (Int32.TryParse(raw, out integer)) Leading = Math.Max(120, Math.Min(240, integer)); break;
+                    case "ParagraphGap": if (Int32.TryParse(raw, out integer)) ParagraphGap = Math.Max(0, Math.Min(48,integer)); break;
                     case "LastFile": LastFile = Decode(raw); break;
                     case "LastDirectory": LastDirectory = Decode(raw); break;
                     case "Recent": { string path = Decode(raw); if (path.Length > 0) recentFiles.Add(path); break; }
@@ -168,7 +197,7 @@ namespace CodexMarkdownReader.Core
         internal void SetLastDocument(string path)
         {
             LastFile = path;
-            LastDirectory = Path.GetDirectoryName(path);
+            LastDirectory = String.IsNullOrEmpty(path) ? "" : Path.GetDirectoryName(path);
             // Reopening the same path is a new action, even when another process chose a file in between.
             lastDocumentSelected = true;
         }
@@ -191,6 +220,10 @@ namespace CodexMarkdownReader.Core
 
         public void ClearRecent()
         {
+            HistoryEpoch++;
+            clearSessionRequested=true;
+            SessionTabs="";
+            SetLastDocument("");
             recentEdits.Clear();
             EditRecents(delegate(List<string> files) { files.Clear(); });
         }
@@ -223,6 +256,18 @@ namespace CodexMarkdownReader.Core
             lines.Add("OpenLastFileOnStartup=" + OpenLastFileOnStartup.ToString());
             lines.Add("Zoom=" + Zoom.ToString(CultureInfo.InvariantCulture));
             lines.Add("ReadingWidth=" + ReadingWidth.ToString(CultureInfo.InvariantCulture));
+            lines.Add("SessionTabs=" + Encode(SessionTabs));
+            lines.Add("ReopenTabs=" + ReopenTabs);
+            lines.Add("ReadingTypeface=" + ReadingTypeface);
+            lines.Add("AccentColor=" + AccentColor);
+            lines.Add("ReadingFamily=" + Encode(ReadingFamily));
+            lines.Add("SourceFamily=" + Encode(SourceFamily));
+            lines.Add("ReadingFontSize=" + ReadingFontSize.ToString(CultureInfo.InvariantCulture));
+            lines.Add("SourceFontSize=" + SourceFontSize.ToString(CultureInfo.InvariantCulture));
+            lines.Add("ShortcutBindings=" + Encode(ShortcutBindings));
+            lines.Add("PageInset=" + PageInset);
+            lines.Add("Leading=" + Leading);
+            lines.Add("ParagraphGap=" + ParagraphGap);
             lines.Add("LastFile=" + Encode(LastFile));
             lines.Add("LastDirectory=" + Encode(LastDirectory));
             return lines;
@@ -270,6 +315,8 @@ namespace CodexMarkdownReader.Core
             var local = PreferenceLines();
             foreach (string line in local)
                 if (!originalPreferences.Contains(line)) changes.Lines[line.Substring(0, line.IndexOf('='))] = line;
+            // The on-disk session may have changed in another process since load.
+            if (clearSessionRequested) changes.Lines["SessionTabs"]="SessionTabs="+Encode(SessionTabs);
             changes.Selected = lastDocumentSelected;
             changes.File = LastFile;
             changes.Directory = LastDirectory;
@@ -281,6 +328,7 @@ namespace CodexMarkdownReader.Core
             originalPreferences = new HashSet<string>(local, StringComparer.Ordinal);
             recentEdits.Clear();
             lastDocumentSelected = false;
+            clearSessionRequested = false;
             if (!BackgroundWrites) return;
             lock (writeGate)
             {
@@ -323,9 +371,15 @@ namespace CodexMarkdownReader.Core
         {
             lock (writeGate)
             {
-                if (working) Monitor.Wait(writeGate, 1200);
-                return !working && pending == null;
+                if (working) Monitor.Wait(writeGate, 1500);
+                if (working) return false;
+                if (pending == null) return true;
+                // A previous attempt may have failed while another process held the profile.
+                // Claim the same queue, including any deltas appended while it was waiting.
+                working = true;
             }
+            DrainWrites(null);
+            lock (writeGate) return !working && pending == null;
         }
 
         private static List<string> Persist(Changes batch)

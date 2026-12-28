@@ -58,25 +58,41 @@ namespace CodexMarkdownReader.UI
                         if (generation == version) apply(document);
                     }));
                 };
-                if (active) return;
-                active = true;
-                ThreadPool.QueueUserWorkItem(Drain);
+                StartWorker();
             }
+        }
+
+        // Always called under gate. A new edit may arrive after Drain observes
+        // an empty queue but before it retires, so recheck pending in finally.
+        private void StartWorker()
+        {
+            if (!active && pending != null) active = ThreadPool.QueueUserWorkItem(Drain);
         }
 
         private void Drain(object state)
         {
-            while (true)
+            try
             {
-                Action next;
+                while (true)
+                {
+                    Action next;
+                    lock (gate)
+                    {
+                        next = pending;
+                        pending = null;
+                    }
+                    if (next == null) return;
+                    try { next(); }
+                    catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex.Message); }
+                }
+            }
+            finally
+            {
                 lock (gate)
                 {
-                    next = pending;
-                    pending = null;
-                    if (next == null) { active = false; return; }
+                    active = false;
+                    StartWorker();
                 }
-                try { next(); }
-                catch (InvalidOperationException) { /* Dispatcher closed during shutdown. */ }
             }
         }
     }

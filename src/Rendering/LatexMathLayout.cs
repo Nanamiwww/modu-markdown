@@ -123,6 +123,7 @@ namespace CodexMarkdownReader.Rendering
     internal sealed class MathContext
     {
         public readonly Dictionary<string, MathMacro> Macros = new Dictionary<string, MathMacro>(StringComparer.Ordinal);
+        internal bool MayDefineMacros;
         public readonly Dictionary<string, string> Labels = new Dictionary<string, string>(StringComparer.Ordinal);
 
         [ThreadStatic]
@@ -159,6 +160,7 @@ namespace CodexMarkdownReader.Rendering
         {
             MathContext context = new MathContext();
             if (document == null) return context;
+            context.MayDefineMacros = document.MayDefineMathMacros;
             List<KeyValuePair<string, bool>> formulas = new List<KeyValuePair<string, bool>>();
             CollectFormulas(document.Blocks, formulas);
             foreach (FootnoteDefinition footnote in document.UsedFootnotes) CollectFormulas(footnote.Blocks, formulas);
@@ -242,6 +244,8 @@ namespace CodexMarkdownReader.Rendering
         private const int MaxDepth = 64;
         private const int MaxAtoms = 8000;
         private const int MaxExpandedLength = 40000;
+        private const int MaxTableColumns = 128;
+        private const int MaxExpansionWork = 2 * 1024 * 1024;
         private const int MaxExpansions = 2000;
 
         // Where a row stops (besides the end of the formula and a closing brace).
@@ -269,7 +273,8 @@ namespace CodexMarkdownReader.Rendering
         private readonly Brush foreground;
         private readonly bool display;
         private readonly MathContext context;
-        private int depth, atomCount, expansions;
+        private int depth, atomCount, expansions, remainingWork, tableCells;
+        private Dictionary<string, MathMacro> previousMacros;
         private string equationTag;
         private bool equationTagStarred;
         private string pendingTag;
@@ -277,6 +282,10 @@ namespace CodexMarkdownReader.Rendering
         /// <summary>\label keys of the line being read, until its tag is known.</summary>
         private List<string> pendingLabels = new List<string>();
         private readonly List<KeyValuePair<string, string>> labels = new List<KeyValuePair<string, string>>();
+        // These are populated by the actual TeX reader, after macro expansion and comment removal.
+        internal readonly List<string> UnresolvedReferences = new List<string>();
+        internal readonly List<string> UntaggedLabels = new List<string>();
+        internal bool UsedDocumentMacro { get; private set; }
         private AtomClass lastRowClass = AtomClass.Ord;
 
         public LatexMathLayout(string source, Brush foreground) : this(source, foreground, false, null) { }
@@ -311,15 +320,48 @@ namespace CodexMarkdownReader.Rendering
         /// </summary>
         public FrameworkElement Build(double fontSize)
         {
+            // Only commit definitions from a formula that actually finished.
+            try { return BuildCore(fontSize); }
+            catch
+            {
+                if (previousMacros != null) foreach (var pair in previousMacros)
+                {
+                    if (pair.Value == null) context.Macros.Remove(pair.Key);
+                    else context.Macros[pair.Key] = pair.Value;
+                }
+                throw;
+            }
+            finally { previousMacros = null; }
+        }
+
+        private void SetMacro(string key, MathMacro value)
+        {
+            if (previousMacros == null) previousMacros = new Dictionary<string, MathMacro>(StringComparer.Ordinal);
+            if (!previousMacros.ContainsKey(key))
+            {
+                MathMacro previous;
+                context.Macros.TryGetValue(key, out previous);
+                previousMacros.Add(key, previous);
+            }
+            context.Macros[key] = value;
+        }
+
+        private FrameworkElement BuildCore(double fontSize)
+        {
             if (source.Length > MaxSourceLength) throw new InvalidOperationException("公式过长");
             position = 0;
             depth = 0;
             atomCount = 0;
+            tableCells = 0;
+            remainingWork = MaxExpansionWork;
             expansions = 0;
             equationTag = null;
             pendingTag = null;
             pendingLabels = new List<string>();
             labels.Clear();
+            UnresolvedReferences.Clear();
+            UntaggedLabels.Clear();
+            UsedDocumentMacro = false;
             MathStyle style = new MathStyle(display ? MathLevel.Display : MathLevel.Text, Math.Max(4, fontSize), foreground);
             MathBox body = ParseFormula(style);
             if (equationTag != null && !display)
@@ -461,6 +503,7 @@ namespace CodexMarkdownReader.Rendering
             }
             // Labels of lines without a tag of their own refer to the formula's tag, if it has one.
             if (equationTag != null) foreach (string key in pendingLabels) RecordLabel(key, equationTag);
+            else foreach (string key in pendingLabels) UntaggedLabels.Add(key.Trim());
             pendingLabels = new List<string>();
             return result;
         }
@@ -665,11 +708,11 @@ namespace CodexMarkdownReader.Rendering
             string name = PeekCommand();
             if (String.IsNullOrEmpty(name)) return;
             MathMacro macro;
-            if (!context.Macros.TryGetValue(name, out macro) && !BuiltinMacros.TryGetValue(name, out macro)) return;
+            if (!FindMacro(name, out macro)) return;
             if (macro.Primitive != null) return;
             int start = position;
             SkipCommand(name);
-            Splice(start, "{" + ExpandMacro(macro) + "}");
+            Splice(start, ExpandMacro(macro, start, 2), true);
         }
 
         /// <summary>The next token as an atom; commands that produce nothing (\label ...) are skipped.</summary>
@@ -949,6 +992,8 @@ namespace CodexMarkdownReader.Rendering
             int pendingLines = 0;
             while (true)
             {
+                if (row.Count >= MaxTableColumns) throw new InvalidOperationException("公式表格超过 128 列");
+                if (++tableCells > MaxAtoms) throw new InvalidOperationException("公式表格单元格过多");
                 if (row.Count == 0) pendingLines += SkipRules();
                 pendingTag = null;
                 pendingLabels = new List<string>();
@@ -1159,29 +1204,10 @@ namespace CodexMarkdownReader.Rendering
             char c = source[position];
             if (c == '{')
             {
-                int start = position + 1, level = 0;
-                while (position < source.Length)
-                {
-                    char ch = source[position];
-                    if (ch == '\\')
-                    {
-                        position += 2;
-                        continue;
-                    }
-                    if (ch == '{') level++;
-                    else if (ch == '}')
-                    {
-                        level--;
-                        if (level == 0)
-                        {
-                            position++;
-                            return source.Substring(start, position - 1 - start);
-                        }
-                    }
-                    position++;
-                }
-                position = source.Length;
-                return start <= source.Length ? source.Substring(start) : "";
+                int start = position + 1;
+                int end = GroupEnd(source, position, source.Length, false);
+                position = Math.Min(source.Length, end + 1);
+                return source.Substring(start, end - start);
             }
             if (c == '\\')
             {
@@ -1209,10 +1235,10 @@ namespace CodexMarkdownReader.Rendering
         {
             SkipIgnorable();
             if (position >= source.Length || source[position] != '{') return ReadGroupText();
+            int end = GroupEnd(source, position, source.Length, true);
             position++;
             StringBuilder text = new StringBuilder();
-            int level = 1;
-            while (position < source.Length)
+            while (position < end)
             {
                 char ch = source[position];
                 if (ch == '\\')
@@ -1227,17 +1253,31 @@ namespace CodexMarkdownReader.Rendering
                     SkipComment(text);
                     continue;
                 }
-                if (ch == '{') level++;
-                else if (ch == '}' && --level == 0)
-                {
-                    position++;
-                    return text.ToString();
-                }
                 text.Append(ch);
                 position++;
             }
-            position = source.Length;
+            position = Math.Min(source.Length, end + 1);
             return text.ToString();
+        }
+
+        // The outer reader and the already-tokenised array format must agree on
+        // escapes. A missing close is represented by the exclusive bound.
+        private static int GroupEnd(string input, int open, int limit, bool comments)
+        {
+            int depth = 1;
+            for (int i = open + 1; i < limit; i++)
+            {
+                char c = input[i];
+                if (c == '\\') { i++; continue; }
+                if (comments && c == '%')
+                {
+                    while (i < limit && input[i] != '\n') i++;
+                    continue;
+                }
+                if (c == '{') depth++;
+                else if (c == '}' && --depth == 0) return i;
+            }
+            return limit;
         }
 
         /// <summary>Where reading continues after the comment starting at <paramref name="percent"/>: past its line break and the spaces after it.</summary>
@@ -1304,12 +1344,26 @@ namespace CodexMarkdownReader.Rendering
         }
 
         /// <summary>Replaces source[start, position) with the expansion and continues reading at its start.</summary>
-        private void Splice(int start, string expansion)
+        private int ExpansionRoom(int start)
         {
-            if (++expansions > MaxExpansions) throw new InvalidOperationException("公式中的命令展开次数过多");
-            string next = source.Substring(0, start) + expansion + source.Substring(Math.Min(position, source.Length));
-            if (next.Length > MaxExpandedLength) throw new InvalidOperationException("公式展开后过长");
-            source = next;
+            if (expansions >= MaxExpansions) throw new InvalidOperationException("公式中的命令展开次数过多");
+            return Math.Min(MaxExpandedLength, remainingWork) - start - (source.Length - Math.Min(position, source.Length));
+        }
+
+        private void Splice(int start, string expansion, bool grouped = false)
+        {
+            int extra = grouped ? 2 : 0;
+            if (expansion.Length > ExpansionRoom(start) - extra) throw new InvalidOperationException("公式累计展开过长");
+            int tail = Math.Min(position, source.Length);
+            int length = start + expansion.Length + extra + source.Length - tail;
+            remainingWork -= length;
+            expansions++;
+            var next = new StringBuilder(length);
+            next.Append(source, 0, start);
+            if (grouped) next.Append('{');
+            next.Append(expansion);
+            if (grouped) next.Append('}');
+            source = next.Append(source, tail, source.Length - tail).ToString();
             position = start;
         }
 

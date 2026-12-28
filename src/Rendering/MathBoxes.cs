@@ -134,6 +134,15 @@ namespace CodexMarkdownReader.Rendering
         }
 
         public virtual bool IsEmpty { get { return false; } }
+
+        // Describe() intentionally exposes the structure to the layout tests.
+        // Never call it for sharing when a phantom contains invisible text.
+        internal bool ContainsHiddenContent()
+        {
+            if (Opacity == 0) return true;
+            foreach (MathBox child in Children) if (child.ContainsHiddenContent()) return true;
+            return false;
+        }
     }
 
     /// <summary>Advance width and ink extents of a text run, cached by font, size and text.</summary>
@@ -152,6 +161,8 @@ namespace CodexMarkdownReader.Rendering
         }
         private static readonly Dictionary<GlyphKey, GlyphMetrics> Cache = new Dictionary<GlyphKey, GlyphMetrics>();
         private static readonly Queue<GlyphKey> order = new Queue<GlyphKey>();
+        private static int cachedCharacters;
+        private const int MaxKeyLength = 128, MaxCharacters = 256 * 1024;
         private static readonly CultureInfo Culture = CultureInfo.GetCultureInfo("zh-CN");
 
         public static FormattedText Format(string text, Typeface face, double size, Brush ink, double dpi = 1)
@@ -164,7 +175,7 @@ namespace CodexMarkdownReader.Rendering
             if (String.IsNullOrEmpty(text)) return new GlyphMetrics();
             GlyphKey key = new GlyphKey { Face = face, Text = text, Size = size };
             GlyphMetrics metrics;
-            lock (Cache)
+            if (text.Length <= MaxKeyLength) lock (Cache)
             {
                 if (Cache.TryGetValue(key, out metrics)) return metrics;
             }
@@ -193,10 +204,19 @@ namespace CodexMarkdownReader.Rendering
                 metrics.InkLeft = ink.Left;
                 metrics.InkRight = ink.Right;
             }
-            lock (Cache)
+            if (text.Length <= MaxKeyLength) lock (Cache)
             {
-                if (!Cache.ContainsKey(key)) order.Enqueue(key);
-                while (order.Count > 20000) Cache.Remove(order.Dequeue());
+                if (!Cache.ContainsKey(key))
+                {
+                    order.Enqueue(key);
+                    cachedCharacters += text.Length;
+                }
+                while (order.Count > 20000 || cachedCharacters > MaxCharacters)
+                {
+                    GlyphKey old = order.Dequeue();
+                    cachedCharacters -= old.Text.Length;
+                    Cache.Remove(old);
+                }
                 Cache[key] = metrics;
             }
             return metrics;
@@ -260,6 +280,7 @@ namespace CodexMarkdownReader.Rendering
     {
         public readonly double Amount;
         private readonly double em;
+        internal double EmWidth { get { return em <= 0 ? 0 : Amount / em; } }
 
         public MathSpace(double amount, double em)
         {
@@ -334,6 +355,8 @@ namespace CodexMarkdownReader.Rendering
     internal sealed class MathScripts : MathBox
     {
         private readonly MathBox nucleus, superscript, subscript;
+        internal MathBox Upper { get { return superscript; } }
+        internal MathBox Lower { get { return subscript; } }
         private readonly double em;
         private readonly bool display, cramped;
         private double nucleusX, supX, subX, supShift, subShift;
@@ -981,6 +1004,8 @@ namespace CodexMarkdownReader.Rendering
     internal sealed class MathUnderOver : MathBox
     {
         private readonly MathBox nucleus, over, under;
+        internal MathBox Upper { get { return over; } }
+        internal MathBox Lower { get { return under; } }
         private readonly double em;
         private readonly string kind;
         private double nucleusX, overX, underX, overShift, underShift;
@@ -1305,6 +1330,17 @@ namespace CodexMarkdownReader.Rendering
         }
 
         public int RowCount { get { return rows.Count; } }
+        internal IList<MathBox> RowTags { get { return tags; } }
+        internal IList<MathBox> Cells(int index) { return rows[index]; }
+        internal char ColumnAlignment(int column) { return AlignOf(0, column); }
+        internal bool HasLines
+        {
+            get
+            {
+                if (lines != null && lines.Exists(count => count != 0)) return true;
+                return columnLines != null && Array.IndexOf(columnLines, true) >= 0;
+            }
+        }
 
         private int Columns
         {
@@ -1619,6 +1655,8 @@ namespace CodexMarkdownReader.Rendering
     {
         public readonly string Kind;
         private readonly MathBox above, below;
+        internal MathBox Upper { get { return above; } }
+        internal MathBox Lower { get { return below; } }
         private readonly double em;
         private readonly Brush ink;
         private double length, aboveX, belowX, aboveShift, belowShift, side;

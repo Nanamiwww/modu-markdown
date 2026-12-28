@@ -16,12 +16,15 @@ namespace CodexMarkdownReader.Rendering
     {
         // ------------------------------------------------------------------ \ce
 
-        private static readonly string[] ArrowTokens = { "<=>>", "<<=>", "<-->", "<=>", "<->", "->", "<-" };
+        private static readonly string[] ArrowTokens = { "<=>>", "<<=>", "<-->", "<=>", "<->", "->", "<-", "→", "←", "↔", "⇌", "⇄", "⟶", "⟵", "⟷" };
 
         private static readonly Dictionary<string, string> ArrowCommands = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             { "->", "\\xrightarrow" }, { "<-", "\\xleftarrow" }, { "<->", "\\xleftrightarrow" }, { "<-->", "\\xrightleftarrows" },
-            { "<=>", "\\xrightleftharpoons" }, { "<=>>", "\\xrightequilibrium" }, { "<<=>", "\\xleftequilibrium" }
+            { "<=>", "\\xrightleftharpoons" }, { "<=>>", "\\xrightequilibrium" }, { "<<=>", "\\xleftequilibrium" },
+            { "→", "\\xrightarrow" }, { "←", "\\xleftarrow" }, { "↔", "\\xleftrightarrow" },
+            { "⇌", "\\xrightleftharpoons" }, { "⇄", "\\xrightleftarrows" },
+            { "⟶", "\\xrightarrow" }, { "⟵", "\\xleftarrow" }, { "⟷", "\\xleftrightarrow" }
         };
 
         /// <summary>\ce{...}: 2H2 + O2 -> 2H2O, SO4^2-, [Cu(NH3)4]^2+, CuSO4*5H2O, ^{14}_{6}C, A <=>[cat.][\Delta] B, CO2 ^, AgCl v.</summary>
@@ -95,8 +98,7 @@ namespace CodexMarkdownReader.Rendering
                     }
                 }
             }
-            index = text.Length;
-            return text.Substring(Math.Min(start, text.Length));
+            throw new NotSupportedException("反应箭头条件缺少配对的 ]");
         }
 
         /// <summary>Arrow conditions are chemistry too (H2O, \Delta), except {text} and $math$.</summary>
@@ -297,6 +299,16 @@ namespace CodexMarkdownReader.Rendering
                             int j = i + 1;
                             if (j < n && IsAsciiLetter(word[j])) { while (j < n && IsAsciiLetter(word[j])) j++; }
                             else j = Math.Min(n, j + 1);
+                            if (j - i == 5 && String.CompareOrdinal(word, i, @"\bond", 0, 5) == 0)
+                            {
+                                if (j + 2 >= n || word[j] != '{' || word[j + 2] != '}' || "-=#".IndexOf(word[j + 1]) < 0)
+                                    throw new NotSupportedException("暂仅支持单键、双键与三键");
+                                char bond = word[j + 1];
+                                tex.Append(bond == '-' ? "{-}" : bond == '=' ? "{=}" : @"{\equiv}");
+                                i = j + 3;
+                                afterAtom = false;
+                                continue;
+                            }
                             while (j < n && word[j] == '{') j = MatchBrace(word, j) + 1;
                             tex.Append(word, i, j - i).Append(' ');
                             i = j;
@@ -619,7 +631,11 @@ namespace CodexMarkdownReader.Rendering
             { "millimetremercury", "mmHg" }, { "nauticalmile", "M" }, { "neper", "Np" }, { "angstrom", "Å" }, { "atmosphere", "atm" },
             { "atm", "atm" }, { "molar", "M" }, { "Molar", "M" }, { "torr", "Torr" }, { "calorie", "cal" }, { "gauss", "G" }, { "erg", "erg" },
             { "debye", "D" }, { "micron", "μm" }, { "ppm", "ppm" }, { "ppb", "ppb" }, { "permille", "‰" }, { "elementarycharge", "e" },
-            { "planckbar", "ℏ" }, { "electronmass", "m_e" }, { "bohr", "a_0" }, { "hartree", "E_h" }, { "clight", "c_0" }
+            { "planckbar", "ℏ" }, { "electronmass", "m_e" }, { "bohr", "a_0" }, { "hartree", "E_h" }, { "clight", "c_0" },
+            { "eV", "eV" }, { "keV", "keV" }, { "MeV", "MeV" }, { "GeV", "GeV" },
+            { "Gy", "Gy" }, { "mGy", "mGy" }, { "uGy", "μGy" }, { "Sv", "Sv" }, { "mSv", "mSv" }, { "uSv", "μSv" },
+            { "nm", "nm" }, { "um", "μm" }, { "mm", "mm" }, { "cm", "cm" }, { "mL", "mL" }, { "uL", "μL" },
+            { "ps", "ps" }, { "ns", "ns" }, { "us", "μs" }, { "ms", "ms" }, { "Hz", "Hz" }, { "MHz", "MHz" }
         };
 
         private sealed class UnitPart
@@ -627,6 +643,7 @@ namespace CodexMarkdownReader.Rendering
             /// <summary>The unit in TeX: \mathrm{kg}, or literal units written between the macros.</summary>
             public string Symbol;
             public bool Literal;
+            public bool Divisor;
             public string Power;
             /// <summary>\of{NaCl}: shown as a subscript, siunitx's default.</summary>
             public string Qualifier;
@@ -641,7 +658,8 @@ namespace CodexMarkdownReader.Rendering
         // Keep unsupported options visible via the normal formula fallback instead of changing the value silently.
         internal static string QuantityOptions(string number, string units, string before, string options)
         {
-            bool fraction = false, round = false;
+            bool round = false;
+            string division = null;
             int digits = 2;
             bool explicitDigits = false;
             string spec = options ?? "";
@@ -650,7 +668,8 @@ namespace CodexMarkdownReader.Rendering
                 if (String.IsNullOrWhiteSpace(item)) continue;
                 string[] kv = item.Split('=');
                 string key = kv[0].Trim(), value = kv.Length == 2 ? kv[1].Trim() : "";
-                if (key == "per-mode" && units != null && (value == "fraction" || value == "reciprocal")) fraction = value == "fraction";
+                if (key == "per-mode" && units != null && (value == "fraction" || value == "reciprocal" || value == "symbol"))
+                    division = value == "reciprocal" ? null : value;
                 else if (key == "round-mode" && number != null && (value == "places" || value == "none")) round = value == "places";
                 else if (key == "round-precision" && number != null && Int32.TryParse(value, out digits) && digits >= 0 && digits <= 15) { explicitDigits = true; }
                 else throw new NotSupportedException("暂不支持单位选项 " + key);
@@ -666,26 +685,17 @@ namespace CodexMarkdownReader.Rendering
                     number = Math.Round(raw, digits, MidpointRounding.AwayFromZero).ToString("F" + digits, CultureInfo.InvariantCulture);
             }
             if (units == null) return Number(number);
-            if (!fraction) return number == null ? Units(units) : Quantity(number, units, before);
-            string[] pieces = Regex.Split(units, @"\\per(?![A-Za-z])");
-            if (pieces.Length == 1)
-            {
-                if (units.IndexOf('/') >= 0) throw new NotSupportedException("分数单位请用 \\per");
-                return number == null ? Units(units) : Quantity(number, units, before);
-            }
-            StringBuilder bottom = new StringBuilder();
-            for (int i = 1; i < pieces.Length; i++)
-            {
-                if (String.IsNullOrWhiteSpace(pieces[i])) throw new NotSupportedException("缺少分母单位");
-                if (bottom.Length > 0) bottom.Append("\\,");
-                bottom.Append(Units(pieces[i]));
-            }
-            string top = String.IsNullOrWhiteSpace(pieces[0]) ? "1" : Units(pieces[0]);
+            if (division == null) return number == null ? Units(units) : Quantity(number, units, before);
+            if (units.IndexOf('/') >= 0) throw new NotSupportedException("设置 per-mode 时请用 \\per 标明分母");
+            string formatted = Units(units, division);
             return (String.IsNullOrEmpty(before) ? "" : Units(before) + "\\,") +
-                (number == null ? "" : Number(number, true) + "\\,") + "\\frac{" + top + "}{" + bottom + "}";
+                (number == null ? "" : Number(number, formatted.Length > 0) +
+                    (formatted.Length == 0 || IsAngleUnit(units) ? "" : "\\,")) + formatted;
         }
 
-        public static string Units(string input)
+        public static string Units(string input) { return Units(input, null); }
+
+        private static string Units(string input, string division)
         {
             string text = (input ?? "").Trim();
             if (text.IndexOf('\\') < 0) return LiteralUnits(text, "\\,", "\\,");
@@ -714,7 +724,8 @@ namespace CodexMarkdownReader.Rendering
                         if (!IsSingleUnit(piece)) throw new NotSupportedException("单位写法暂不支持：\\per、\\square 等后面应是一个单位");
                         raw.Symbol = UnitSymbol((prefix + piece).Replace('µ', 'μ'));
                         raw.Literal = false;
-                        raw.Power = Exponent(pendingPower, per);
+                        raw.Divisor = per && division != null;
+                        raw.Power = Exponent(pendingPower, per && division == null);
                     }
                     else raw.Symbol = LiteralUnits(prefix + piece, "\\,", "\\,");
                     raw.Color = color;
@@ -730,7 +741,10 @@ namespace CodexMarkdownReader.Rendering
                 string name = text.Substring(nameStart, i - nameStart);
                 switch (name)
                 {
-                    case "per": per = true; continue;
+                    case "per":
+                        if (per) throw new NotSupportedException("连续的 \\per 缺少分母单位");
+                        per = true;
+                        continue;
                     case "square": pendingPower = "2"; continue;
                     case "cubic": pendingPower = "3"; continue;
                     case "squared": MultiplyLast(parts, "2", name); continue;
@@ -759,7 +773,8 @@ namespace CodexMarkdownReader.Rendering
                 if (!UnitNames.TryGetValue(name, out symbol)) throw new NotSupportedException("单位中暂不支持的命令 \\" + name);
                 UnitPart part = new UnitPart();
                 part.Symbol = UnitSymbol(prefix + symbol);
-                part.Power = Exponent(pendingPower, per);
+                part.Divisor = per && division != null;
+                part.Power = Exponent(pendingPower, per && division == null);
                 part.Color = color;
                 parts.Add(part);
                 prefix = "";
@@ -771,9 +786,15 @@ namespace CodexMarkdownReader.Rendering
             if (per) throw new NotSupportedException("\\per 后面缺少单位");
             if (pendingPower != null) throw new NotSupportedException("\\square、\\cubic 或 \\raiseto 后面缺少单位");
             if (color != null) throw new NotSupportedException("\\highlight 后面缺少单位");
-            StringBuilder tex = new StringBuilder();
+            // A \per modifies the next unit only. Splitting raw source on \per
+            // incorrectly moved every following numerator unit below the bar.
+            var top = new StringBuilder();
+            var bottom = new StringBuilder();
+            int divisors = 0;
             foreach (UnitPart part in parts)
             {
+                StringBuilder tex = part.Divisor ? bottom : top;
+                if (part.Divisor) divisors++;
                 if (tex.Length > 0) tex.Append("\\,");
                 StringBuilder unit = new StringBuilder();
                 bool scripted = part.Power != null || part.Qualifier != null;
@@ -785,7 +806,10 @@ namespace CodexMarkdownReader.Rendering
                 if (part.Color != null) tex.Append("{\\color{").Append(part.Color).Append('}').Append(unit).Append('}');
                 else tex.Append(unit);
             }
-            return tex.ToString();
+            if (divisors == 0) return top.ToString();
+            if (top.Length == 0) top.Append('1');
+            if (division == "fraction") return "\\frac{" + top + "}{" + bottom + "}";
+            return top + "/" + (divisors > 1 ? "(" + bottom + ")" : bottom.ToString());
         }
 
         private static bool IsSingleUnit(string piece)

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using CodexMarkdownReader.Core;
 
 namespace CodexMarkdownReader.UI
 {
@@ -8,6 +9,8 @@ namespace CodexMarkdownReader.UI
         public string Path;
         public double Offset;
         public double SourceOffset;
+        public ReadingPosition Position;
+        public int UntitledGeneration;
     }
 
     internal sealed class NavigationHistory
@@ -19,9 +22,22 @@ namespace CodexMarkdownReader.UI
 
         private static void Add(List<NavEntry> entries, NavEntry entry)
         {
-            if (entry == null || String.IsNullOrEmpty(entry.Path)) return;
+            if (entry == null || (String.IsNullOrEmpty(entry.Path) && entry.UntitledGeneration == 0)) return;
             entries.Add(entry);
             if (entries.Count > 60) entries.RemoveAt(0);
+        }
+
+        public void Clear()
+        {
+            back.Clear();
+            forward.Clear();
+        }
+
+        public void NameUntitled(int generation, string path)
+        {
+            foreach (var entries in new[] { back, forward })
+                foreach (var entry in entries)
+                    if (entry.UntitledGeneration == generation && entry.Path == null) entry.Path = path;
         }
 
         public void Visit(NavEntry previous)
@@ -39,10 +55,15 @@ namespace CodexMarkdownReader.UI
         // Commit the move only after a successful load. Pass null to forget a missing file.
         public void Complete(bool backwards, NavEntry current)
         {
+            CompleteTo(backwards, current, this);
+        }
+
+        public void CompleteTo(bool backwards, NavEntry current, NavigationHistory target)
+        {
             var entries = backwards ? back : forward;
             if (entries.Count == 0) return;
             entries.RemoveAt(entries.Count - 1);
-            Add(backwards ? forward : back, current);
+            Add(backwards ? target.forward : target.back, current);
         }
     }
 }

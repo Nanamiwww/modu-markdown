@@ -11,6 +11,9 @@ namespace CodexMarkdownReader.Core
         internal string Heading = "";
         internal double SectionFraction;
         internal double DocumentFraction;
+        internal LineReference Paragraph;
+        internal double ParagraphTop;
+        internal bool FromSource;
 
         private static string PositionFile(string path)
         {
@@ -26,9 +29,21 @@ namespace CodexMarkdownReader.Core
                 if (AppSettings.PrivateSession) return null;
                 string[] fields = File.ReadAllLines(PositionFile(path), Encoding.UTF8);
                 ReadingPosition value = new ReadingPosition();
-                if (fields.Length != 3 || !TryFraction(fields[1], out value.SectionFraction) ||
+                if ((fields.Length != 3 && fields.Length != 4) || !TryFraction(fields[1], out value.SectionFraction) ||
                     !TryFraction(fields[2], out value.DocumentFraction)) return null;
                 value.Heading = fields[0].StartsWith("id:", StringComparison.Ordinal) ? AppSettings.Decode(fields[0].Substring(3)) : fields[0];
+                if (fields.Length == 4)
+                {
+                    string[] extra = fields[3].Split('|');
+                    double top;
+                    if (extra.Length == 3 && (extra[0] == "source" || extra[0] == "preview") &&
+                        double.TryParse(extra[1], NumberStyles.Float, CultureInfo.InvariantCulture, out top) && Math.Abs(top) <= 100000)
+                    {
+                        value.FromSource = extra[0] == "source";
+                        value.ParagraphTop = top;
+                        value.Paragraph = LineReference.Read(extra[2]);
+                    }
+                }
                 return value;
             }
             catch (ArgumentException) { return null; }
@@ -61,8 +76,11 @@ namespace CodexMarkdownReader.Core
                     }
                 }
                 temporary = Path.Combine(Path.GetDirectoryName(file), Guid.NewGuid().ToString("N") + ".tmp");
-                File.WriteAllLines(temporary, new string[] { "id:" + AppSettings.Encode(Heading), SectionFraction.ToString("R", CultureInfo.InvariantCulture),
-                    DocumentFraction.ToString("R", CultureInfo.InvariantCulture) }, new UTF8Encoding(false));
+                var lines = new System.Collections.Generic.List<string> { "id:" + AppSettings.Encode(Heading),
+                    SectionFraction.ToString("R", CultureInfo.InvariantCulture), DocumentFraction.ToString("R", CultureInfo.InvariantCulture) };
+                if (Paragraph != null)
+                    lines.Add((FromSource ? "source|" : "preview|") + ParagraphTop.ToString("R", CultureInfo.InvariantCulture) + "|" + Paragraph.Serialize());
+                File.WriteAllLines(temporary, lines, new UTF8Encoding(false));
                 if (!File.Exists(file))
                 {
                     try { File.Move(temporary, file); return; }

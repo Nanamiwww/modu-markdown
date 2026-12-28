@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.28.0.schema.json
+
+PackageIdentifier: Nanamiwww.ModuMarkdown
+PackageVersion: @version@
+PackageLocale: en-US
+PackageName: Modu Markdown
+ShortDescription: Offline Markdown reader and editor with a Chinese interface, annotations and equation export.
+InstallationNotes: Requires Windows 10 or 11 and .NET Framework 4.8. Launch with ModuMarkdown. Use WinGet for updates and keep documents outside the installation folder.
+ManifestType: locale
+ManifestVersion: 1.28.0

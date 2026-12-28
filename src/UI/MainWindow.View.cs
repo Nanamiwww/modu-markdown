@@ -33,11 +33,12 @@ namespace CodexMarkdownReader.UI
             viewMode = mode;
             settings.View = mode;
             ApplyViewMode(true, fromSource);
-            if (mode != ViewMode.Source && previewStale) RenderNow(true);
+            if (mode == ViewMode.Source || previewStale) RenderNow(true, lastMarkdownText == source.Text ? lastMarkdown : null);
             if (mode == ViewMode.Preview && replaceRow != null) replaceRow.Visibility = Visibility.Collapsed;
             RefreshFindForView();
             settings.Save();
-            SetStatus(mode == ViewMode.Preview ? "阅读模式：只显示预览" : mode == ViewMode.Source ? "源码模式：只显示 Markdown" : "分栏模式：源码与预览并排", true);
+            if (previewFailure == null)
+                SetStatus(mode == ViewMode.Preview ? "阅读模式：只显示预览" : mode == ViewMode.Source ? "源码模式：只显示 Markdown" : "分栏模式：源码与预览并排", true);
         }
 
         private void UpdateViewButtons()
@@ -60,7 +61,7 @@ namespace CodexMarkdownReader.UI
             int generation = ++layoutGeneration;
             ApplyColumns(sourceColumn, splitterColumn, previewColumn, sourcePanel, splitter, previewPanel, viewMode, settings.SplitRatio);
             UpdatePosition();
-            if (!IsLoaded) { paneLayoutTransition = false; return; }
+            if (!root.IsLoaded) { paneLayoutTransition = false; return; }
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate
             {
                 if (generation != layoutGeneration) return;
@@ -135,42 +136,67 @@ namespace CodexMarkdownReader.UI
 
         private void FocusPrimaryPane()
         {
-            if (startPage.Visibility == Visibility.Visible) return;
+            if (startPage.Visibility == Visibility.Visible) { startOpen.Focus(); return; }
             if (viewMode == ViewMode.Preview) preview.Focus(); else source.Focus();
         }
 
         private void CycleFocus(bool backwards)
         {
             System.Collections.Generic.List<UIElement> order = new System.Collections.Generic.List<UIElement>();
-            if (settings.SidebarVisible) order.Add(settings.Sidebar == SidebarTab.Outline ? (UIElement)outlineList : recentList);
-            if (viewMode != ViewMode.Preview) order.Add(source);
-            if (viewMode == ViewMode.Split) order.Add(splitter);
-            if (viewMode != ViewMode.Source) order.Add(preview);
+            if (startPage.Visibility == Visibility.Visible)
+            {
+                order.Add(startOpen);
+                order.Add(startUpdates);
+                if (startShowAll.Visibility == Visibility.Visible) order.Add(startShowAll);
+                if (startRecentList.Children.Count != 0 && startRecentList.Children[0] is Button) order.Add(startRecentList.Children[0]);
+            }
+            else
+            {
+                if (settings.SidebarVisible && !immersive) order.Add(settings.Sidebar == SidebarTab.Outline ? (UIElement)outlineList : settings.Sidebar == SidebarTab.Library ? libraryPane : (UIElement)recentList);
+                if (viewMode != ViewMode.Preview) order.Add(source);
+                if (viewMode == ViewMode.Split) order.Add(splitter);
+                if (viewMode != ViewMode.Source) order.Add(preview);
+                if (!immersive && currentTabButton != null) order.Add(currentTabButton);
+            }
             if (order.Count == 0) return;
             int current = -1;
             for (int i = 0; i < order.Count; i++) if (order[i].IsKeyboardFocusWithin) { current = i; break; }
-            int next = current < 0 ? 0 : (current + (backwards ? order.Count - 1 : 1)) % order.Count;
+            int next = current < 0 ? (backwards ? order.Count - 1 : 0) : (current + (backwards ? order.Count - 1 : 1)) % order.Count;
             order[next].Focus();
         }
 
         // ------------------------------------------------------------------ sidebar
 
-        private double SidebarLimit() { return Math.Max(180, Math.Min(480, (ActualWidth > 0 ? ActualWidth : Width) - 540)); }
+        private double SidebarLimit()
+        {
+            double available = root.ActualWidth > 0 ? root.ActualWidth : Host.ActualWidth > 0 ? Host.ActualWidth : Host.Width;
+            return Math.Max(180, Math.Min(480, available - 540));
+        }
 
         private void ApplySidebarVisibility()
         {
             sidebarToggle.IsChecked = settings.SidebarVisible;
-            sidebarPanel.Visibility = settings.SidebarVisible ? Visibility.Visible : Visibility.Collapsed;
+            sidebarPanel.Visibility = settings.SidebarVisible && !immersive ? Visibility.Visible : Visibility.Collapsed;
             sidebarResizer.Visibility = sidebarPanel.Visibility;
-            sidebarColumn.Width = settings.SidebarVisible ? new GridLength(Math.Min(settings.SidebarWidth, SidebarLimit())) : new GridLength(0);
+            sidebarColumn.Width = settings.SidebarVisible && !immersive ? new GridLength(Math.Min(settings.SidebarWidth, SidebarLimit())) : new GridLength(0);
             ApplySidebarTab();
-            if (IsLoaded) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(UpdatePreviewPadding));
+            if (root.IsLoaded) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(UpdatePreviewPadding));
+        }
+
+        private void ToggleSidebar()
+        {
+            if (startPage.Visibility == Visibility.Visible) { ShowStartRecent(); return; }
+            settings.SidebarVisible = !settings.SidebarVisible;
+            ApplySidebarVisibility();
+            SharedSettingsChanged();
         }
 
         private void ApplySidebarTab()
         {
             outlineTab.IsChecked = settings.Sidebar == SidebarTab.Outline;
             recentTab.IsChecked = settings.Sidebar == SidebarTab.Recent;
+            libraryTab.IsChecked = settings.Sidebar == SidebarTab.Library;
+            libraryPane.Visibility = settings.Sidebar == SidebarTab.Library ? Visibility.Visible : Visibility.Collapsed;
             outlinePage.Visibility = settings.Sidebar == SidebarTab.Outline ? Visibility.Visible : Visibility.Collapsed;
             recentPage.Visibility = settings.Sidebar == SidebarTab.Recent ? Visibility.Visible : Visibility.Collapsed;
             if (settings.Sidebar == SidebarTab.Recent) RefreshRecentLists();
@@ -178,6 +204,7 @@ namespace CodexMarkdownReader.UI
 
         private void ShowSidebarTab(SidebarTab tab)
         {
+            if (startPage.Visibility == Visibility.Visible) ShowStartPage(false);
             settings.SidebarVisible = true;
             settings.Sidebar = tab;
             ApplySidebarVisibility();
@@ -191,11 +218,13 @@ namespace CodexMarkdownReader.UI
 
         private void ApplySourceOptions()
         {
+            source.FontFamily = ReaderTypography.InstalledFamily(settings.SourceFamily, ReaderTypography.Code);
             numbers.Visibility = settings.LineNumbers ? Visibility.Visible : Visibility.Collapsed;
             source.Margin = new Thickness(settings.LineNumbers ? 55 : 0,0,0,0);
             source.Padding = new Thickness(settings.LineNumbers ? 12 : 28,22,22,40);
             source.TextWrapping = settings.WrapSource ? TextWrapping.Wrap : TextWrapping.NoWrap;
             source.HorizontalScrollBarVisibility = settings.WrapSource ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+            InvalidateReview();
         }
 
         internal void ApplySharedSettings()
@@ -248,8 +277,8 @@ namespace CodexMarkdownReader.UI
         {
             double factor = settings.Zoom / 100.0;
             preview.Zoom = settings.Zoom;
-            source.FontSize = Math.Round(14 * factor * 2) / 2;
-            source.SetValue(TextBlock.LineHeightProperty, Math.Round(23 * factor));
+            source.FontSize = Math.Round(settings.SourceFontSize * factor * 2) / 2;
+            source.SetValue(TextBlock.LineHeightProperty, Math.Round(23 * (settings.SourceFontSize / 14.0) * factor));
             zoomButton.Content = settings.Zoom.ToString(CultureInfo.InvariantCulture) + "%";
             UpdatePreviewPadding();
         }
@@ -276,12 +305,13 @@ namespace CodexMarkdownReader.UI
 
         private void UpdatePreviewPadding()
         {
+            InvalidateReview();
             if (findOverlay != null && findBar != null && findBar.Visibility == Visibility.Visible) findOverlay.InvalidateVisual();
             FlowDocument document = preview == null ? null : preview.Document;
             if (document == null) return;
             double zoom = Math.Max(0.5, preview.Zoom / 100.0);
             double available = (preview.ActualWidth - 14) / zoom;
-            double inset = available > 0 && available < 560 ? 22 : 40;
+            double inset = available > 0 && available < 560 ? Math.Min(22,settings.PageInset) : settings.PageInset;
             if (previewPresenter == null && previewScroll != null)
             {
                 previewScroll.ApplyTemplate();
@@ -291,7 +321,7 @@ namespace CodexMarkdownReader.UI
             if (previewPresenter != null)
             {
                 double width = settings.ReadingWidth > 0
-                    ? Math.Max(settings.ReadingWidth + 80.0, document.MinPageWidth) * zoom : Double.PositiveInfinity;
+                    ? Math.Max(settings.ReadingWidth + 2.0 * settings.PageInset, document.MinPageWidth) * zoom : Double.PositiveInfinity;
                 if (previewPresenter.MaxWidth != width) previewPresenter.MaxWidth = width;
             }
             else if (settings.ReadingWidth > 0)
@@ -436,7 +466,12 @@ namespace CodexMarkdownReader.UI
             catch (InvalidOperationException) { return fallback; }
         }
 
-        private bool suppressScrollSync;
+        private int scrollSyncDepth;
+        private bool suppressScrollSync
+        {
+            get { return scrollSyncDepth != 0; }
+            set { if (value) ++scrollSyncDepth; else if (scrollSyncDepth > 0) --scrollSyncDepth; }
+        }
         private DateTime ignoreSourceScrollUntil, ignorePreviewScrollUntil;
 
         private void MarkProgrammaticPreviewScroll()
@@ -486,11 +521,13 @@ namespace CodexMarkdownReader.UI
         {
             if (statusText == null) return;
             statusText.Text = splitterHintActive ? "分割条已选中 · ← / → 调整宽度，Enter 恢复均分，F6 切换区域" : normalStatus;
+            statusText.ToolTip = statusText.Text;
         }
 
         private void RefreshDirtyStatus()
         {
-            if (checkpoint.Missing) SetStatus("原文件已不存在，保存时会重新创建", false);
+            if (previewFailure != null) SetStatus(previewFailure, false);
+            else if (checkpoint.Missing) SetStatus("原位置不可用，请先确认文件位置再保存", false);
             else SetStatus(IsDirty ? "未保存" : (String.IsNullOrEmpty(currentPath) ? "就绪" : "已保存"), false);
         }
 
@@ -515,6 +552,16 @@ namespace CodexMarkdownReader.UI
             return line <= 0 ? 0 : line >= logicalStarts.Count ? -1 : logicalStarts[line];
         }
 
+        private int LogicalLineEnd(int line)
+        {
+            EnsureLineIndex();
+            if (line < 0 || line >= logicalStarts.Count) return -1;
+            if (line == logicalStarts.Count - 1) return indexedText.Length;
+            int end = logicalStarts[line + 1] - 1;
+            if (end > logicalStarts[line] && indexedText[end] == '\n' && indexedText[end - 1] == '\r') --end;
+            return end;
+        }
+
         private readonly System.Collections.Generic.List<int> logicalStarts = new System.Collections.Generic.List<int>();
         private string indexedText;
         private void EnsureLineIndex()
@@ -524,7 +571,12 @@ namespace CodexMarkdownReader.UI
             indexedText = value;
             logicalStarts.Clear();
             logicalStarts.Add(0);
-            for (int i = 0; i < value.Length; i++) if (value[i] == '\n') logicalStarts.Add(i + 1);
+            for (int i = 0; i < value.Length; i++)
+            {
+                if (value[i] != '\r' && value[i] != '\n') continue;
+                if (value[i] == '\r' && i + 1 < value.Length && value[i + 1] == '\n') i++;
+                logicalStarts.Add(i + 1);
+            }
         }
 
         private int LogicalLineOf(int index)

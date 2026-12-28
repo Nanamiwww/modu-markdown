@@ -1,5 +1,87 @@
 # 更新记录
 
+## 3.2.0（2026-12-28）
+
+**[下载 Windows 便携包 / Download for Windows](https://github.com/Nanamiwww/modu-markdown/releases/download/v3.2.0/ModuMarkdown-3.2.0-win.zip)** · [SHA256SUMS.txt](https://github.com/Nanamiwww/modu-markdown/releases/download/v3.2.0/SHA256SUMS.txt) · [v2.3.1 → v3.2.0](https://github.com/Nanamiwww/modu-markdown/compare/v2.3.1...v3.2.0)
+
+Windows 10 / 11 · .NET Framework 4.8 · 中文界面 / Chinese interface
+
+### 从 v2.3.1 升级
+
+先备份笔记、附件和数据目录，保留旧程序。核对下方 SHA-256 后，将 `ModuMarkdown-3.2.0-win.zip` 完整解压到新目录，运行 `墨读-3.2.0\ModuMarkdown.exe`。默认沿用 `%LOCALAPPDATA%\CodexMarkdownReader`。原先使用 `portable.flag` 时，请在首次启动前把标记和 `data` 副本一同放到新版程序旁。**回退到 v2.3.1 时用 `--data-dir` 指向升级前备份的副本，避免旧版重写新版设置。**
+
+- **阅读与编辑**　多标签、沉浸阅读及只读并排对照。长文分批排版，支持源码补全和逐段可视编辑。可调整字体、间距与常用快捷键。
+- **资料库与审阅**　按标签、属性和正文检索，查看反链和失效链接。五色高亮、下划线及批注可跨标签筛选并汇总到 Markdown。
+- **科研排版**　关联多份本地 BibTeX，检查引用和公式。将支持的单条公式导出为可编辑 DOCX、PPTX，将筛选后的表格导出为 XLSX 或 CSV。
+- **备份与恢复**　覆盖前复核内容，检测长度未变的改写。按 `Ctrl+Alt+V` 比较快照和恢复正文，按 `Ctrl+S` 才写回。版本与批注未加密。
+- **导出与更新**　直接保存 PDF、打包离线网页、批量导出或合并笔记。PDF 隐私模式仍保留正文、文献和目录内图片。默认离线，自动升级需主动开启。应用内升级保留旧程序，回退不会撤销文稿改动。
+
+[使用说明](https://github.com/Nanamiwww/modu-markdown/blob/v3.2.0/使用说明.md) · [迁移与回退](https://github.com/Nanamiwww/modu-markdown/blob/v3.2.0/docs/更新与回退.md) · [示例笔记](https://github.com/Nanamiwww/modu-markdown/blob/v3.2.0/samples/科研阅读工作台.md)
+
+### What changed since v2.3.1
+
+- **Reading and editing** — Use tabs, distraction-free reading and two read-only panes. Long documents render in stages. Try local completions, visual paragraph editing and customizable typography and shortcuts.
+- **Library and review** — Search by tag, property or text. Inspect backlinks and broken links. Filter highlights, underlines and comments across tabs and export a Markdown summary.
+- **Research** — Associate local BibTeX files and check citations and equations. Export a supported equation to an editable DOCX or PPTX and filtered table rows to XLSX or CSV.
+- **Recovery** — Content checks detect same-size rewrites before overwriting. Compare and restore snapshots with `Ctrl+Alt+V`. Press `Ctrl+S` to write the result. Versions and annotations are unencrypted.
+- **Export and updates** — Save PDFs, package offline webpages, export batches or merge notes. PDF privacy mode retains body text, references and in-folder images. Modu works offline by default. Automatic upgrades are opt-in. In-app upgrades keep the old executable. Rolling back leaves saved edits in place.
+
+Keep your old program and back up notes, attachments and app data. Verify the ZIP, extract it to a new folder and run `墨读-3.2.0\ModuMarkdown.exe`. Modu reuses `%LOCALAPPDATA%\CodexMarkdownReader` by default. If you used `portable.flag`, copy the flag and the `data` folder beside the new executable before first launch. **To roll back to v2.3.1, point `--data-dir` at a copy of the pre-upgrade backup to protect newer settings.** [English guide](https://github.com/Nanamiwww/modu-markdown/blob/v3.2.0/README.en.md)
+
+### 下载校验 / Verify the ZIP
+
+在下载目录执行以下 PowerShell 命令，与 `SHA256SUMS.txt` 中同名项核对。若不一致，请勿运行。Run this in the download folder and compare against the matching entry in `SHA256SUMS.txt`. Stop if the hashes differ.
+
+```powershell
+Get-FileHash .\ModuMarkdown-3.2.0-win.zip -Algorithm SHA256
+```
+
+## 3.2.0-rc.1（2026-12-28）
+
+本地候选版，包含 3.1 后续优化。将完整便携包解压到新的可写目录。保留旧程序和数据，双击 ModuMarkdown.exe 即可开始。
+
+- 使用石墨、纸白和低饱和灰蓝，重新设计应用图标、启动页、标签、窄窗和主题设置。可调整字体、阅读排版和常用快捷键。
+- 长文先显示开头再分批排版。多行段落、强调文字和公式附近的简单改字支持局部更新。查找可取消，并限制密集命中的屏外绘制。
+- 新增源码语法着色、智能补全、配对与缩进。Ctrl+4 进入逐段可视编辑，复杂语法保留源码和预览。
+- 资料库支持组合检索、标签与属性筛选、双向链接图、孤立笔记和失效链接定位。新增文献库关联、引文复制和引用诊断改进。
+- 公式支持可编辑 Word 和 PowerPoint 文件，表格可导出 Excel 工作簿。改进图表索引、交叉引用和原像素图片浏览。
+- 支持快照备注、任意两版比较、指定版本恢复，支持批量 PDF、HTML 与按顺序合并 Markdown。
+- 可手动检查 GitHub 正式版，自动升级默认关闭。更新只替换主程序并保留旧版，详见[更新与回退](docs/更新与回退.md)。
+
+## 3.1.0-rc.1（2026-12-28）
+
+这是本地候选版。请完整解压到独立可写目录，保留 RC2 及旧数据。双击 ModuMarkdown.exe，打开 samples 下的「科研阅读工作台.md」。
+
+- 新增版本历史（Ctrl+Alt+V）。保存或刷新时保留快照，可手动备份、对比、另存副本或恢复到编辑区。默认开启，正文未加密，每个路径保留最多 30 版、128 MiB。
+- 新增只读并排阅读（Ctrl+Alt+D）、章节切换、按比例同步滚动和图片原像素查看。用图表索引（Ctrl+Alt+I）定位图、表和公式，筛选宽表并导出 CSV。
+- 公式可放大、复制 LaTeX 和 MathML，导出单公式 Word 文档、SVG 或 PNG。多文献库支持本地 BibTeX 和 Zotero 导出，提供引用诊断与四种排版预设。
+- 五色高亮、下划线、段落批注和右侧面板支持按类型、颜色和关键词筛选。可将同一窗口多个标签的标记汇总到新的 Markdown 文件。
+- 改进等长改写和大文件冲突检测，文件占用后的重试会重新核验。直接导出 PDF 增加隐私模式和公式替代文字，已选择的静态图在解码时会复核文件。表格、PDF 和网页仍需在分享前检查内容。
+- 长文普通单段输入提前尝试增量排版，复用段落位置映射。结构性更改继续使用完整排版。
+- 旧版只能看到旧批注。首次写入新版批注后，两套记录独立变化。回退前应另存编辑过的正文，保留新版数据，避免交叉覆盖。
+
+## 3.0.0-rc.2（2026-12-27）
+
+本版合并了原定 RC2 和 RC3 的工作。完整解压后进入 `墨读-3.0.0-rc.2`，双击 `ModuMarkdown.exe`。请用独立目录试用。先备份旧版的笔记与 `data`，保留旧目录便于回退。新版不会自动搬迁数据。
+
+- **编辑和恢复**　任务框按源码行列定位，拖选文字不会勾选。另存前检查其他已打开标签，保存异常保留当前输入。恢复草稿、固定标签和最近记录互不覆盖。切换失败时清空旧预览并显示错误。
+- **阅读**　改进首次编辑和长文增量刷新、查找高亮、显式锚点、沉浸阅读退出和多屏弹窗尺寸。正则查找可被新输入或关闭操作取消，结果失效后须重新确认替换位置。
+- **资料库和审阅**　扫描期间保存的文件会补入索引。改进反向引用、监控恢复、文件比较和跨视图批注。位置有歧义时保留记录供重新定位。收藏和批注写入失败可重试。
+- **科研和图表**　修复嵌套链接、跨行公式定位、单式 SVG、图片尺寸、文献导入和缺失引用提示。限制宏与列格式展开，改进流程图、甘特图和时序图，无法确定含义时保留源码。
+- **分享**　处理公式注释和 PDF 书签。网页、离线 ZIP 和 PDF 支持后台生成与取消。打印和 PDF 需确认目录外的图片，分享包显示所选附件大小。文档读取上限为 32 MiB。
+- **便携使用**　无法写入时可改选数据目录或进入临时会话。解压包采用单独的版本目录，科研公式示例统一放在 `samples` 下。
+
+## 3.0.0-rc.1（2026-12-27）
+
+这是 3.0 的首个候选版。请完整解压至单独的可写文件夹。包内的 portable.flag 让设置、批注和草稿保存在程序旁的 data 目录。试用时可跳过默认应用设置。打开 samples/从一份笔记开始.md 可体验新功能。
+
+- **阅读**　多标签独立保存编辑状态，可固定、调整顺序和恢复上次会话。F11 切换沉浸阅读，支持字体、行距和边距调整。内置图片浏览器支持缩放、拖动、切换和复制。
+- **资料库**　Ctrl+Alt+O 打开本地文件夹，Ctrl+Shift+F 搜索磁盘上的文档。支持收藏、目录树、修改时间排序、双向链接和反向引用。
+- **审阅**　外部修改后可以冻结刷新、跟随文末、定位变更或并排比较。按段落和上下文恢复进度，书签、高亮和批注单独存放在本机。
+- **科研**　新增公式目录、诊断、单式 SVG、本地 BibTeX 引用和 DOI 链接。预览可检索正文及公式中的 H₂O，HTML 导出摘要区分 SVG、PNG 和未排版的源码。
+- **图表与分享**　支持 Mermaid 常用流程图、时序图和甘特图，未支持的语法保留代码。Ctrl+Shift+P 直接预览并保存带标题书签的 PDF。可把网页、插图和明确选中的附件打包为 ZIP。
+- **长文**　独立的单行普通段落可局部刷新。结构或排版变化仍会触发完整解析。资料库最多列出 10,000 个文件，超过 2 MiB 的文件仅参与文件名搜索，每次显示至多 300 条结果。
+
 ## 2.3.1（2026-12-12）
 
 - 修复旧版便携程序移走后，启动时缺少 Markdown 默认应用提醒的问题。勾选过“不再提醒”的用户可在“更多”菜单中选择“恢复默认应用提醒”。

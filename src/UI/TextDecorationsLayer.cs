@@ -31,7 +31,7 @@ namespace CodexMarkdownReader.UI
             // The first arrange can precede TextBox.Loaded, before its line geometry exists.
             Loaded += delegate { InvalidateVisual(); };
             box.Loaded += delegate { InvalidateVisual(); };
-            box.SelectionChanged += delegate { InvalidateVisual(); };
+            if (lineOf == null) box.SelectionChanged += delegate { InvalidateVisual(); };
             box.TextChanged += delegate { InvalidateVisual(); };
             box.SizeChanged += delegate { InvalidateVisual(); };
             box.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(delegate { InvalidateVisual(); }));
